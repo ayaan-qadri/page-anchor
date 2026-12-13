@@ -9,7 +9,15 @@ import {
   type SiteAccessRequest,
   type SiteAccessResponse,
 } from '../src/core/site-access';
-import { STORAGE_CHANGED_MESSAGE, rekeySavedPages, setStorageChangeRelay, type StorageChangedMessage } from '../src/core/storage';
+import {
+  SAVE_PAGE_MESSAGE,
+  STORAGE_CHANGED_MESSAGE,
+  isPageSnapshot,
+  rekeySavedPages,
+  savePageSnapshot,
+  setStorageChangeRelay,
+  type StorageChangedMessage,
+} from '../src/core/storage';
 import { CAPTURE_VIEWPORT_MESSAGE, type CaptureViewportRequest, type CaptureViewportResponse } from '../src/export/messages';
 
 const CAPTURE_RETRY_MS = 550;
@@ -132,7 +140,10 @@ export default defineBackground(() => {
       void captureViewport(tabId, (msg as CaptureViewportRequest).region).then(sendResponse);
       return true;
     }
-    if (type === 'PAGE_ANCHOR_OPEN_OPTIONS') {
+    if (type === SAVE_PAGE_MESSAGE) {
+      const snapshot = (msg as { snapshot?: unknown }).snapshot;
+      if (isPageSnapshot(snapshot)) void savePageSnapshot(snapshot).catch(() => {});
+    } else if (type === 'PAGE_ANCHOR_OPEN_OPTIONS') {
       void openOptions((msg as { site?: unknown }).site);
     } else if (type === STORAGE_CHANGED_MESSAGE) {
       void relayStorageChange(msg as StorageChangedMessage, sender.tab?.id);

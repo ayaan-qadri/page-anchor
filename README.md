@@ -22,7 +22,7 @@ Use it to point out problems on a website, give feedback on a design, study an a
 
 - Draw with a pen or highlighter in any colour and size; highlights keep the text under them readable on light and dark pages
 - Add boxes, circles, lines and arrows
-- Type notes, and move or edit them later
+- Type notes, and move or recolour them later
 - Erase, undo and redo
 - Select anything you've drawn and move it
 - Save the whole page with your notes as an image or a PDF, or print it

@@ -167,7 +167,7 @@ export class AreaSelector {
       e.preventDefault();
       e.stopPropagation();
       this.close();
-    } else if (e.key === 'Enter' && !this.rect && !this.busy) {
+    } else if (e.key === 'Enter' && !this.rect && !this.busy && !(e.composedPath()[0] instanceof HTMLButtonElement)) {
       e.preventDefault();
       e.stopPropagation();
       this.selectWholeScreen();

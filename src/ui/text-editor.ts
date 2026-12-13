@@ -13,7 +13,7 @@ export class TextEditorOverlay {
   private currentWrapper: HTMLElement | null = null;
   private onCommitCallback: ((element: TextElement) => void) | null = null;
   private onCancelCallback: (() => void) | null = null;
-  private commitPending: (() => void) | null = null;
+  private pendingCommit: (() => void) | null = null;
 
   constructor(container: HTMLElement) {
     this.container = container;
@@ -25,7 +25,7 @@ export class TextEditorOverlay {
     onCommit: (element: TextElement) => void,
     onCancel?: () => void
   ): void {
-    this.commitPending?.();
+    this.commitPending();
     this.close();
 
     this.onCommitCallback = onCommit;
@@ -97,7 +97,7 @@ export class TextEditorOverlay {
       }
       this.close();
     };
-    this.commitPending = commit;
+    this.pendingCommit = commit;
 
     textarea.addEventListener('keydown', (e: KeyboardEvent) => {
       // Keys pressed while an IME is composing belong to the composition, not the editor.
@@ -120,12 +120,17 @@ export class TextEditorOverlay {
     });
   }
 
+  /** Saves the note being typed, if any, as if the user had pressed Enter. */
+  public commitPending(): void {
+    this.pendingCommit?.();
+  }
+
   public isOpen(): boolean {
     return this.currentWrapper !== null;
   }
 
   public close(): void {
-    this.commitPending = null;
+    this.pendingCommit = null;
     this.onCommitCallback = null;
     this.onCancelCallback = null;
     if (this.currentWrapper) {

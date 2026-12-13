@@ -458,6 +458,50 @@ describe('DOM Anchoring Engine & Deterministic Positioning', () => {
       }
     });
 
+    it('keeps two anchors apart when a reordered list puts a different item in the same spot', async () => {
+      const list = document.createElement('ul');
+      const item = (text: string) => {
+        const li = document.createElement('li');
+        li.textContent = text;
+        li.getBoundingClientRect = () => mockRect(0, list.firstElementChild === li ? 100 : 140, 300, 40);
+        return li;
+      };
+      const first = item('Buy milk before the shop closes');
+      const second = item('Call the plumber about the leak');
+      list.append(first, second);
+      testDomContainer.appendChild(list);
+
+      const manager = new DOMAnchorManager();
+      const anchorFirst = createDOMAnchor(first);
+      list.insertBefore(second, first);
+      const anchorSecond = createDOMAnchor(second);
+      expect(anchorSecond.selector).toBe(anchorFirst.selector);
+      await new Promise((r) => setTimeout(r, 150));
+
+      expect(manager.resolve(anchorFirst).element).toBe(first);
+      expect(manager.resolve(anchorSecond).element).toBe(second);
+      manager.destroy();
+    });
+
+    it('forgets the elements of anchors no longer drawn', () => {
+      const kept = document.createElement('div');
+      kept.id = 'kept-node';
+      const dropped = document.createElement('div');
+      dropped.id = 'dropped-node';
+      testDomContainer.append(kept, dropped);
+
+      const manager = new DOMAnchorManager();
+      const keptAnchor = createDOMAnchor(kept);
+      manager.resolve(keptAnchor);
+      manager.resolve(createDOMAnchor(dropped));
+      manager.retain([keptAnchor]);
+
+      const remembered = (manager as unknown as { lastElement: Map<string, Element> }).lastElement;
+      expect([...remembered.values()]).toEqual([kept]);
+      expect(manager.resolve(keptAnchor).element).toBe(kept);
+      manager.destroy();
+    });
+
     it('caches misses until the DOM changes, so reattached nodes still recover', async () => {
       const el = document.createElement('div');
       el.id = 'reattached-node';

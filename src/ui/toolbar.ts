@@ -187,6 +187,7 @@ export class FloatingToolbar {
   private readonly shortcutOf = new Map<HTMLElement, ShortcutAction>();
 
   private toast: ToastState | null = null;
+  private undoClearToast: ToastState | null = null;
   private scrollHint: ToastState | null = null;
   private scrollHintTimer: number | null = null;
   private announceTimer: number | null = null;
@@ -948,7 +949,14 @@ export class FloatingToolbar {
 
     if (cleared.length > 0) {
       this.showToast('Page drawings cleared', 'Undo', () => this.restoreCleared(cleared));
+      this.undoClearToast = this.toast;
     }
+  }
+
+  /** Withdraws the offer to undo a clear, which would otherwise restore one page's drawings onto another. */
+  public forgetPageActions(): void {
+    if (this.toast && this.toast === this.undoClearToast) this.dismissToast(true);
+    this.undoClearToast = null;
   }
 
   /** Brings back exactly the drawings a clear removed, keeping anything drawn since. */

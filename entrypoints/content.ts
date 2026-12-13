@@ -79,7 +79,7 @@ export default defineContentScript({
         return;
       }
       if (token !== checkToken || launched || window.location.href !== url) return;
-      if (data?.elements?.length) void launch(false, data);
+      if (data?.elements?.length) void launch(false, data, url);
     };
 
     const onMessage = (msg: unknown, _sender: unknown, sendResponse: (response?: unknown) => void): boolean => {
@@ -137,11 +137,11 @@ export default defineContentScript({
     }
 
     /** Hands this tab over to the app; if the background cannot inject it, keep listening so the user can try again. */
-    const launch = async (openToolbar: boolean, data?: PageAnchorData) => {
+    const launch = async (openToolbar: boolean, data?: PageAnchorData, url?: string) => {
       if (launched) return;
       launched = true;
       disarm();
-      setBootHandoff({ openToolbar, data });
+      setBootHandoff({ openToolbar, data, url });
       let ok = false;
       try {
         const response = (await api.runtime.sendMessage({ type: LOAD_APP_MESSAGE })) as { ok?: boolean } | undefined;

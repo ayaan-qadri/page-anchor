@@ -123,3 +123,32 @@ test.describe('Smart Anchoring across browser engines', () => {
     });
   }
 });
+
+test('two drawings made at the same spot of a reordered list stay with their own items', async ({ page }) => {
+  await page.setContent(
+    `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head><body style="margin:0;padding:16px;font-family:sans-serif"><ul><li>Buy milk before the shop closes</li><li>Call the plumber about the leak</li><li>Book the dentist for next week</li></ul></body></html>`
+  );
+  await page.addScriptTag({ content: anchorBundle() });
+  const owners = await page.evaluate(async () => {
+    const lib = (window as unknown as { PageAnchorAnchoring: typeof import('../../src/core/anchor') }).PageAnchorAnchoring;
+    const manager = new lib.DOMAnchorManager();
+    const firstItem = () => document.querySelector('li')!;
+    const markFirstItem = () => {
+      const r = firstItem().getBoundingClientRect();
+      const x = r.left + 20 + window.scrollX;
+      const y = r.top + r.height / 2 + window.scrollY;
+      return manager.captureAnchor({ minX: x - 10, minY: y - 6, maxX: x + 10, maxY: y + 6 })!;
+    };
+    const milk = markFirstItem();
+    const ul = document.querySelector('ul')!;
+    ul.prepend(ul.children[1]);
+    await new Promise((r) => setTimeout(r, 300));
+    const plumber = markFirstItem();
+    await new Promise((r) => setTimeout(r, 300));
+    const owner = (anchor: typeof milk) => manager.resolve(anchor).element?.textContent ?? null;
+    const result = [owner(milk), owner(plumber)];
+    manager.destroy();
+    return result;
+  });
+  expect(owners).toEqual(['Buy milk before the shop closes', 'Call the plumber about the leak']);
+});

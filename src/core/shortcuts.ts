@@ -174,8 +174,8 @@ export function normalizeKeyEvent(e: KeyboardEvent): string {
   if (!isMac && e.metaKey) parts.push('Meta');
   if (e.altKey) parts.push('Alt');
   if (e.shiftKey) parts.push('Shift');
-  // Control stays addressable on Apple for the rare Control-based binding.
-  if (isMac && e.ctrlKey) parts.push('Ctrl');
+  // Physical Control on Apple gets its own token: legacy `Ctrl` means the primary modifier and is rewritten to `Mod` on load.
+  if (isMac && e.ctrlKey) parts.push('Control');
 
   let key = e.key;
   if (['Control', 'Shift', 'Alt', 'Meta'].includes(key)) {
@@ -201,7 +201,7 @@ function formatModifierName(part: string, isMac: boolean): string {
   if (lower === 'mod') return isMac ? 'Cmd' : 'Ctrl';
   if (lower === 'cmd') return 'Cmd';
   if (lower === 'meta') return 'Meta';
-  if (lower === 'ctrl') return 'Ctrl';
+  if (lower === 'ctrl' || lower === 'control') return 'Ctrl';
   if (lower === 'alt' || lower === 'opt' || lower === 'option') return isMac ? 'Option' : 'Alt';
   if (lower === 'shift') return 'Shift';
   return part.length === 1 ? part.toUpperCase() : part;

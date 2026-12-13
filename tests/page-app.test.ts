@@ -358,7 +358,7 @@ describe('Content Script: Shadow DOM Isolation, Route Observer, & Extension Mess
     });
 
     it('shows the drawings the boot script already read, without opening the toolbar', async () => {
-      setBootHandoff({ openToolbar: false, data: { url: window.location.href, normalizedUrl: '', pageTitle: '', updatedAt: 3, elements: [stroke('h1'), stroke('h2')] as never[] } });
+      setBootHandoff({ openToolbar: false, url: window.location.href, data: { url: window.location.href, normalizedUrl: '', pageTitle: '', updatedAt: 3, elements: [stroke('h1'), stroke('h2')] as never[] } });
       contentDefinition.main();
       await wait(20);
       expect(status().count).toBe(2);
@@ -516,6 +516,113 @@ describe('Content Script: Shadow DOM Isolation, Route Observer, & Extension Mess
       await wait(320);
 
       expect(shadow().querySelector('.pa-save-error')).not.toBeNull();
+    });
+
+    const goTo = async (hash: string) => {
+      window.location.hash = hash;
+      window.dispatchEvent(new Event('hashchange'));
+      await wait(40);
+    };
+    const keyFor = (hash: string) => getPageStorageKey(`${window.location.href.split('#')[0]}${hash}`, 'clean');
+
+    describe('route changes', () => {
+      afterEach(() => {
+        window.location.hash = '';
+      });
+
+      it('hands unsaved edits to the background when the page is closing', async () => {
+        mockLocalStorage[pageKey()] = { url: window.location.href, elements: [stroke('a'), stroke('b')], updatedAt: 1 };
+        contentDefinition.main();
+        await wait(20);
+
+        messageListener?.({ type: 'PAGE_ANCHOR_CLEAR' }, {}, vi.fn());
+        // A closing page stops running before any storage read can come back.
+        const get = mockChrome.storage.local.get;
+        let resume = () => {};
+        const closed = new Promise<void>((r) => (resume = r));
+        mockChrome.storage.local.get = vi.fn((key: unknown) => closed.then(() => get(key)));
+        window.dispatchEvent(new Event('pagehide'));
+
+        const handoff = mockChrome.runtime.sendMessage.mock.calls.find(([msg]: [{ type: string }]) => msg.type === 'PAGE_ANCHOR_SAVE_PAGE');
+        resume();
+        await wait(20);
+        expect(handoff?.[0]).toMatchObject({ snapshot: { url: window.location.href, elements: [] } });
+      });
+
+      it('saves an edit whose save failed during a route change once storage works again', async () => {
+        mockChrome.runtime.id = 'test-extension';
+        mockLocalStorage[pageKey()] = { url: window.location.href, elements: [stroke('a')], updatedAt: 1 };
+        const homeKey = pageKey();
+        contentDefinition.main();
+        await wait(20);
+
+        const remove = mockChrome.storage.local.remove;
+        mockChrome.storage.local.remove = vi.fn(() => Promise.reject(new Error('IO error')));
+        messageListener?.({ type: 'PAGE_ANCHOR_CLEAR' }, {}, vi.fn());
+        await goTo('#/other');
+        mockChrome.storage.local.remove = remove;
+        await wait(1500);
+
+        expect(mockLocalStorage[homeKey]).toBeUndefined();
+      });
+
+      it('undoing a clear after a route change does not put the drawings on the new page', async () => {
+        mockLocalStorage[pageKey()] = { url: window.location.href, elements: [stroke('a')], updatedAt: 1 };
+        contentDefinition.main();
+        await wait(20);
+        messageListener?.({ type: 'PAGE_ANCHOR_CLEAR' }, {}, vi.fn());
+        await wait(320);
+
+        await goTo('#/other');
+        (shadow().querySelector('.pa-toast-btn') as HTMLButtonElement | null)?.click();
+        await wait(320);
+
+        expect(mockLocalStorage[keyFor('#/other')]).toBeUndefined();
+      });
+
+      it('saves a note being typed to the page it was started on', async () => {
+        const homeKey = pageKey();
+        contentDefinition.main();
+        await wait(20);
+        messageListener?.({ type: 'PAGE_ANCHOR_TOGGLE' }, {}, vi.fn());
+        await wait(20);
+        (shadow().querySelector('[data-tool="text"]') as HTMLButtonElement).click();
+        const canvas = shadow().querySelector('.page-anchor-active-canvas') as HTMLCanvasElement;
+        canvas.dispatchEvent(new PointerEvent('pointerdown', { clientX: 120, clientY: 120, button: 0, pointerId: 1 }));
+        const textarea = shadow().querySelector('.pa-text-input-wrapper textarea') as HTMLTextAreaElement;
+        textarea.value = 'Started on the first page';
+
+        await goTo('#/other');
+        textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        await wait(320);
+
+        expect(mockLocalStorage[keyFor('#/other')]).toBeUndefined();
+        expect(mockLocalStorage[homeKey]?.elements).toHaveLength(1);
+      });
+
+      it('ignores drawings the boot script read for a page the tab has since left', async () => {
+        setBootHandoff({
+          openToolbar: false,
+          url: 'https://elsewhere.example/a',
+          data: { url: 'https://elsewhere.example/a', normalizedUrl: '', pageTitle: '', updatedAt: 3, elements: [stroke('h1')] as never[] },
+        });
+        contentDefinition.main();
+        await wait(20);
+        expect(document.getElementById('page-anchor-host')).toBeNull();
+      });
+    });
+
+    it('adopts Smart Anchoring turned off in another tab instead of writing its own value back', async () => {
+      mockLocalStorage[pageKey()] = { url: window.location.href, elements: [stroke('a')], updatedAt: 1, domAnchoringEnabled: true };
+      contentDefinition.main();
+      await wait(20);
+
+      mockLocalStorage[pageKey()] = { url: window.location.href, elements: [stroke('a')], updatedAt: 2, domAnchoringEnabled: false };
+      notify([pageKey()]);
+      await wait(150);
+
+      expect(mockLocalStorage[pageKey()].domAnchoringEnabled).toBe(false);
+      expect(dataWrites()).toBe(0);
     });
   });
 });

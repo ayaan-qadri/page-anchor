@@ -177,6 +177,20 @@ describe('Background Service Worker: Message Routing, Tab Management, & Script I
     expect(mockChrome.tabs.sendMessage).toHaveBeenCalledWith(1, { type: 'PAGE_ANCHOR_STORAGE_CHANGED', keys: ['page_anchor_data:https://a/'] });
   });
 
+  it('saves the last edits a closing page hands over, and ignores malformed ones', async () => {
+    backgroundDefinition.main();
+    mockChrome.tabs.query.mockResolvedValue([]);
+    const stroke = { id: 's', type: 'pen', points: [], strokeColor: '#000', strokeWidth: 1, opacity: 1, createdAt: 1, bbox: { minX: 0, minY: 0, maxX: 0, maxY: 0 } };
+    const snapshot = { url: 'https://example.com/a', pageTitle: 'A', elements: [stroke], base: { elements: [], revision: null }, unchangedIds: [] };
+
+    listeners.message?.({ type: 'PAGE_ANCHOR_SAVE_PAGE', snapshot: { ...snapshot, elements: 'nope' } }, { tab: { id: 1 } }, vi.fn());
+    await new Promise((r) => setTimeout(r, 20));
+    expect(stored['page_anchor_data:https://example.com/a']).toBeUndefined();
+
+    listeners.message?.({ type: 'PAGE_ANCHOR_SAVE_PAGE', snapshot }, { tab: { id: 1 } }, vi.fn());
+    await vi.waitFor(() => expect((stored['page_anchor_data:https://example.com/a'] as { elements: unknown[] })?.elements).toEqual([stroke]));
+  });
+
   it('registers all required extension event listeners on background boot', () => {
     backgroundDefinition.main();
 

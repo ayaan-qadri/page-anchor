@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
   clearPageData,
   getPageStorageKey,
@@ -10,6 +10,7 @@ import {
   loadSettings,
   normalizeUrl,
   rekeySavedPages,
+  revisionOf,
   savePageData,
   saveSettings,
 } from '../src/core/storage';
@@ -318,13 +319,6 @@ describe('Storage Engine: Persistence with Mocked Chrome Storage', () => {
       expect(mockStore).toEqual({});
     });
 
-    it('rejects oversized backups without parsing them', async () => {
-      const oversized = JSON.stringify({ page_anchor_settings: { pad: 'a'.repeat(5_000_000) } });
-
-      expect(await importDataFromJson(oversized)).toBe(false);
-      expect(mockStore).toEqual({});
-    });
-
     it('repairs or drops malformed elements instead of importing crash-prone data', async () => {
       const backup = JSON.stringify({
         'page_anchor_data:https://example.com/broken': {
@@ -420,7 +414,7 @@ describe('Storage Engine: Persistence with Mocked Chrome Storage', () => {
       const url = 'https://example.com/shared';
       const a = el('a');
       const first = await savePageData(url, [a], 'S');
-      const base = { elements: [a], stamp: first.data!.updatedAt };
+      const base = { elements: [a], revision: revisionOf(first.data) };
 
       const tabB = await savePageData(url, [a, el('from-b')], 'S', undefined, base);
       expect(tabB.mergedRemote).toBe(false);
@@ -432,12 +426,66 @@ describe('Storage Engine: Persistence with Mocked Chrome Storage', () => {
       expect((await loadPageData(url))!.elements.map((e) => e.id)).toEqual(['a', 'from-b', 'from-a']);
     });
 
+    it('keeps both strokes when two tabs save the same page in the same millisecond', async () => {
+      const url = 'https://example.com/same-ms';
+      vi.spyOn(Date, 'now').mockReturnValue(1_000);
+      try {
+        vi.resetModules();
+        const tabA = await import('../src/core/storage');
+        vi.resetModules();
+        const tabB = await import('../src/core/storage');
+        const empty = { elements: [], revision: null };
+        const a = el('a');
+        const [savedA] = await Promise.all([tabA.savePageData(url, [a], 'S', undefined, empty), tabB.savePageData(url, [el('b')], 'S', undefined, empty)]);
+
+        await tabA.savePageData(url, [a], 'S', undefined, { elements: [a], revision: revisionOf(savedA.data) }, true);
+        expect((await loadPageData(url))!.elements.map((e) => e.id).sort()).toEqual(['a', 'b']);
+      } finally {
+        vi.restoreAllMocks();
+      }
+    });
+
+    it('an idle tab does not bring back drawings another tab deleted, however many', async () => {
+      const url = 'https://example.com/mass-delete';
+      const all = Array.from({ length: 550 }, (_, i) => el(`e${i}`));
+      const first = await savePageData(url, all, 'S');
+      const base = { elements: all, revision: revisionOf(first.data) };
+
+      await savePageData(url, [all[0]], 'S', undefined, base);
+      await savePageData(url, all, 'S', undefined, base, true);
+      expect((await loadPageData(url))!.elements.map((e) => e.id)).toEqual(['e0']);
+    });
+
+    it('an idle tab does not write its old drawings back over a restored backup', async () => {
+      const url = 'https://example.com/restored';
+      const old = el('old');
+      const first = await savePageData(url, [old], 'S');
+      const key = getPageStorageKey(url, 'clean');
+      const backup = JSON.stringify({ [key]: { url, normalizedUrl: 'https://example.com/restored', pageTitle: 'S', updatedAt: 5, elements: [el('restored')] } });
+      expect(await importDataFromJson(backup)).toBe(true);
+
+      await savePageData(url, [old], 'S', undefined, { elements: [old], revision: revisionOf(first.data) }, true);
+      expect((await loadPageData(url))!.elements.map((e) => e.id)).toEqual(['restored']);
+    });
+
+    it('restores a backup it exported, however large', async () => {
+      const points = Array.from({ length: 1000 }, (_, i) => ({ x: i + 0.123456, y: i * 2 + 0.654321 }));
+      const strokes = Array.from({ length: 70 }, (_, i) => ({ ...el(`s${i}`), points }) as AnchorElement);
+      await savePageData('https://example.com/big', strokes, 'Big');
+      const json = await exportAllDataAsJson();
+      expect(json.length).toBeGreaterThan(2_000_000);
+
+      mockStore = {};
+      expect(await importDataFromJson(json)).toBe(true);
+      expect((await loadPageData('https://example.com/big'))!.elements).toHaveLength(70);
+    });
+
     it('skips the write when merging leaves storage unchanged', async () => {
       const url = 'https://example.com/noop';
       const a = el('a');
       const first = await savePageData(url, [a], 'S');
       const other = await savePageData(url, [a, el('b')], 'S');
-      const stale = await savePageData(url, [a], 'S', undefined, { elements: [a], stamp: first.data!.updatedAt });
+      const stale = await savePageData(url, [a], 'S', undefined, { elements: [a], revision: revisionOf(first.data) });
       expect(stale.wrote).toBe(false);
       expect(stale.data!.updatedAt).toBe(other.data!.updatedAt);
     });

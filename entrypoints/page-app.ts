@@ -10,10 +10,15 @@ import {
   SETTINGS_STORAGE_KEY,
   STORAGE_CHANGED_MESSAGE,
   getPageStorageKey,
+  SAVE_PAGE_MESSAGE,
   loadPageData,
   loadSettings,
   normalizeUrl,
+  revisionOf,
   savePageData,
+  savePageSnapshot,
+  takePageSnapshot,
+  type PageSnapshot,
   type SyncBase,
 } from '../src/core/storage';
 import { AnchorElement, ExtensionSettings, PageAnchorData, ShortcutAction, ToolType } from '../src/types';
@@ -58,6 +63,8 @@ const SAVE_DEBOUNCE_MS = 250;
 
 /** Another tab's write is folded in quickly, but not mid-gesture. */
 const REMOTE_SYNC_DELAY_MS = 50;
+
+const STRANDED_RETRY_MS = 1000;
 
 /** Pinned with !important so page CSS targeting `div` or `html > *` cannot hide or distort the overlay. */
 const HOST_STYLES: Record<string, string> = {
@@ -159,7 +166,13 @@ export default defineUnlistedScript({
     let editVersion = 0;
     let saveInFlight = 0;
     /** The stored version this tab's drawings derive from; saves merge against it so other tabs' edits survive. */
-    let syncBase: SyncBase = { elements: [], stamp: null };
+    let syncBase: SyncBase = { elements: [], revision: null };
+    /** Smart Anchoring as stored for this page; only a change from it is written, so tabs never echo a stale value back. */
+    let baseAnchoring = true;
+    /** Edits of pages this tab has left whose save failed, keyed by URL; retried until stored. */
+    const stranded = new Map<string, PageSnapshot>();
+    let strandedTimer: number | null = null;
+    let handedOffVersion = -1;
     /** Another tab changed this page while this tab was busy; fold it in on the next sync. */
     let pendingRemote = false;
     let syncChain: Promise<void> = Promise.resolve();
@@ -368,10 +381,19 @@ export default defineUnlistedScript({
       showSaveError(error);
     };
 
-    const applyPageData = (elements: AnchorElement[], domAnchoringEnabled: boolean | undefined) => {
-      const isAnchoring = domAnchoringEnabled ?? settings.domAnchoringEnabled ?? true;
+    const applyAnchoring = (isAnchoring: boolean) => {
+      baseAnchoring = isAnchoring;
       engine.setDomAnchoringEnabled(isAnchoring);
       toolbar.updateDomAnchoringUI(isAnchoring);
+    };
+
+    const anchoringChange = (): boolean | undefined => {
+      const isAnchoring = engine.getDomAnchoringEnabled();
+      return isAnchoring !== baseAnchoring ? isAnchoring : undefined;
+    };
+
+    const applyPageData = (elements: AnchorElement[], domAnchoringEnabled: boolean | undefined) => {
+      applyAnchoring(domAnchoringEnabled ?? settings.domAnchoringEnabled ?? true);
       history.reset(elements);
       engine.setElements(elements);
       toolbar.updateBadge();
@@ -380,25 +402,22 @@ export default defineUnlistedScript({
 
     const showStored = (data: PageAnchorData | null) => {
       applyPageData(data?.elements ?? [], data?.domAnchoringEnabled);
-      syncBase = { elements: engine.getElements(), stamp: data?.updatedAt ?? null };
+      syncBase = { elements: engine.getElements(), revision: revisionOf(data) };
     };
 
     /** Pushes local edits, or with nothing to push, folds in another tab's save; both go through the same merge. */
     const syncWithStorage = async (forceWrite: boolean) => {
       const version = editVersion;
       const local = engine.getElements();
-      const result = await savePageData(
-        currentLoadedUrl,
-        local,
-        document.title,
-        engine.getDomAnchoringEnabled(),
-        syncBase,
-        !dirty
-      );
-      const stamp = result.data?.updatedAt ?? null;
+      const isAnchoring = engine.getDomAnchoringEnabled();
+      const changedAnchoring = anchoringChange();
+      const result = await savePageData(currentLoadedUrl, local, document.title, changedAnchoring, syncBase, !dirty);
       if (!result.mergedRemote) {
-        syncBase = { elements: local, stamp };
+        syncBase = { elements: local, revision: revisionOf(result.data) };
         if (version === editVersion) dirty = false;
+        const stored = result.data?.domAnchoringEnabled;
+        if (changedAnchoring === undefined && stored !== undefined && stored !== isAnchoring) applyAnchoring(stored);
+        else baseAnchoring = isAnchoring;
       } else if (version === editVersion && (forceWrite || !engine.isInteracting())) {
         showStored(result.data);
         dirty = false;
@@ -409,12 +428,13 @@ export default defineUnlistedScript({
       }
     };
 
-    const syncOnce = async (forceWrite: boolean) => {
+    /** Resolves false only when the save failed. */
+    const syncOnce = async (forceWrite: boolean): Promise<boolean> => {
       if (saveTimeout !== null) {
         clearTimeout(saveTimeout);
         saveTimeout = null;
       }
-      if (!mounted || !loaded || torn || (!dirty && !pendingRemote)) return;
+      if (!mounted || !loaded || torn || (!dirty && !pendingRemote)) return true;
 
       const hadPendingRemote = pendingRemote;
       pendingRemote = false;
@@ -422,18 +442,43 @@ export default defineUnlistedScript({
       try {
         await syncWithStorage(forceWrite);
         if (!torn) toolbar.updateBadge();
+        return true;
       } catch (error) {
         pendingRemote = pendingRemote || hadPendingRemote;
         handleSaveError(error);
+        return false;
       } finally {
         saveInFlight--;
       }
     };
 
     /** Serialized so overlapping saves never merge against a base the other one is about to replace. */
-    const persist = (forceWrite = false): Promise<void> => {
-      syncChain = syncChain.then(() => syncOnce(forceWrite));
-      return syncChain;
+    const persist = (forceWrite = false): Promise<boolean> => {
+      const run = syncChain.then(() => syncOnce(forceWrite));
+      syncChain = run.then(() => {});
+      return run;
+    };
+
+    const snapshotCurrentPage = () => takePageSnapshot(currentLoadedUrl, engine.getElements(), document.title, anchoringChange(), syncBase);
+
+    const retryStranded = async () => {
+      strandedTimer = null;
+      for (const [url, snapshot] of stranded) {
+        if (torn) return;
+        try {
+          await savePageSnapshot(snapshot);
+          stranded.delete(url);
+        } catch (error) {
+          handleSaveError(error);
+          break;
+        }
+      }
+      if (stranded.size > 0 && !torn) strandedTimer = window.setTimeout(() => void retryStranded(), STRANDED_RETRY_MS);
+    };
+
+    const strand = (snapshot: PageSnapshot) => {
+      stranded.set(snapshot.url, snapshot);
+      if (strandedTimer === null) strandedTimer = window.setTimeout(() => void retryStranded(), STRANDED_RETRY_MS);
     };
 
     const scheduleSave = (delay = SAVE_DEBOUNCE_MS) => {
@@ -614,7 +659,7 @@ export default defineUnlistedScript({
 
         setLoadedUrl(url);
         applyPageData(elements, saved?.domAnchoringEnabled);
-        syncBase = { elements: keepLocalEdits ? (saved?.elements ?? []) : engine.getElements(), stamp: saved?.updatedAt ?? null };
+        syncBase = { elements: keepLocalEdits ? (saved?.elements ?? []) : engine.getElements(), revision: revisionOf(saved) };
         pendingRemote = false;
         loaded = true;
         hasLoadedOnce = true;
@@ -668,7 +713,13 @@ export default defineUnlistedScript({
       navigatingTo = newUrl;
       try {
         ensureHostAttached();
-        if (loaded) await persist(true);
+        if (loaded) {
+          // A note being typed and an offered undo belong to the page being left.
+          textEditor.commitPending();
+          toolbar.forgetPageActions();
+          const unsaved = dirty ? snapshotCurrentPage() : null;
+          if (!(await persist(true)) && unsaved) strand(unsaved);
+        }
         if (torn || window.location.href !== newUrl) return;
         loaded = false;
         dirty = false;
@@ -682,8 +733,25 @@ export default defineUnlistedScript({
       if (dirty) void persist(true);
     };
 
-    window.addEventListener('beforeunload', flushIfDirty, { signal });
-    window.addEventListener('pagehide', flushIfDirty, { signal });
+    const sendToBackground = (snapshot: PageSnapshot) => {
+      try {
+        const sent = getExtensionApi()?.runtime.sendMessage({ type: SAVE_PAGE_MESSAGE, snapshot });
+        if (sent && typeof sent.catch === 'function') sent.catch(() => {});
+      } catch {}
+    };
+
+    /** A closing page stops before a save's reads come back, so the background, which outlives it, does the save. */
+    const handOffUnsaved = () => {
+      if (torn) return;
+      stranded.forEach(sendToBackground);
+      stranded.clear();
+      if (!mounted || !loaded || !dirty || handedOffVersion === editVersion) return;
+      handedOffVersion = editVersion;
+      sendToBackground(snapshotCurrentPage());
+    };
+
+    window.addEventListener('beforeunload', handOffUnsaved, { signal });
+    window.addEventListener('pagehide', handOffUnsaved, { signal });
     window.addEventListener('popstate', () => void handleUrlChange(), { signal });
     window.addEventListener('hashchange', () => void handleUrlChange(), { signal });
 
@@ -786,6 +854,7 @@ export default defineUnlistedScript({
       if (torn) return;
       torn = true;
       if (saveTimeout !== null) clearTimeout(saveTimeout);
+      if (strandedTimer !== null) clearTimeout(strandedTimer);
       exportAbort?.abort();
       areaSelector?.close();
       lifetime.abort();
@@ -818,7 +887,9 @@ export default defineUnlistedScript({
       if (torn) return;
       applySettings(loadedSettings);
       if (mounted || navToken !== 0) return;
-      if (handoff?.data?.elements.length) {
+      // The boot script read storage for the URL it saw; the page may have moved on while the app loaded.
+      const handoffFits = handoff?.url !== undefined && normalizeUrl(handoff.url, settings.urlMatchMode) === normalizeUrl(window.location.href, settings.urlMatchMode);
+      if (handoffFits && handoff?.data?.elements.length) {
         mount();
         await loadPage(window.location.href, handoff.data);
       } else {

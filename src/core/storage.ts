@@ -199,11 +199,20 @@ export async function loadPageData(rawUrl: string): Promise<PageAnchorData | nul
   return (res[key] as PageAnchorData | undefined) || null;
 }
 
-/** Resolves with what was written, or `null` when the page was emptied and its key removed. */
-/** The stored version a tab's drawings derive from; `stamp` is its `updatedAt`, or null when nothing was stored. */
+/** The stored version a tab's drawings derive from, or a null revision when nothing was stored. */
 export interface SyncBase {
   elements: readonly AnchorElement[];
-  stamp: number | null;
+  revision: string | null;
+}
+
+/** Pages saved before revisions existed fall back to their timestamp. */
+export function revisionOf(data: PageAnchorData | null | undefined): string | null {
+  if (!data) return null;
+  return data.revision ?? `t${data.updatedAt}`;
+}
+
+function newRevision(): string {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
 export interface SaveResult {
@@ -231,12 +240,13 @@ export async function savePageData(
 
     const existing = await storageGet(key);
     const existingData = existing[key] as PageAnchorData | undefined;
-    const remoteMoved = base !== undefined && (existingData?.updatedAt ?? null) !== base.stamp;
+    const remoteRevision = revisionOf(existingData);
+    const remoteMoved = base !== undefined && remoteRevision !== base.revision;
     if (onlyIfRemoteMoved && !remoteMoved) return { data: existingData ?? null, mergedRemote: false, wrote: false };
 
     const remoteElements = existingData?.elements ?? [];
     const remoteDeleted = existingData?.deletedIds ?? [];
-    const next = remoteMoved ? mergePageElements(base.elements, elements, existingData ? remoteElements : null, remoteDeleted) : elements;
+    const next = remoteMoved ? mergePageElements(base.elements, elements, existingData ? remoteElements : null, deletedSince(base, existingData)) : elements;
     const deletedIds = base ? mergeDeletedIds(base.elements, elements, remoteDeleted) : remoteDeleted;
     const mergedRemote = remoteMoved && !sameElements(next, elements);
     const anchoring = domAnchoringEnabled !== undefined ? domAnchoringEnabled : existingData?.domAnchoringEnabled;
@@ -266,6 +276,8 @@ export async function savePageData(
       elements: next,
       domAnchoringEnabled: anchoring,
       ...(deletedIds.length > 0 ? { deletedIds } : {}),
+      revision: newRevision(),
+      parentRevision: remoteRevision,
     };
 
     await storageSet({ [key]: data });
@@ -274,6 +286,60 @@ export async function savePageData(
     });
     return { data, mergedRemote, wrote: true };
   });
+}
+
+/** Ids the stored version no longer wants. A write made directly onto `base` saw every base drawing, so any it lacks was deleted, however many. */
+function deletedSince(base: SyncBase, remote: PageAnchorData | undefined): string[] {
+  const recorded = remote?.deletedIds ?? [];
+  if (!remote || base.revision === null || remote.parentRevision !== base.revision) return recorded;
+  const kept = new Set(remote.elements.map((el) => el.id));
+  return [...recorded, ...base.elements.filter((el) => !kept.has(el.id)).map((el) => el.id)];
+}
+
+/** Unsaved drawings of one page, in a form that can be saved later or by another extension context. */
+export interface PageSnapshot {
+  url: string;
+  pageTitle: string;
+  elements: AnchorElement[];
+  domAnchoringEnabled?: boolean;
+  base: { elements: AnchorElement[]; revision: string | null };
+  /** Drawings identical to their base version; messaging copies objects, so this travels as ids instead of identity. */
+  unchangedIds: string[];
+}
+
+/** Sent by a closing page so its last edits are saved by the background, which outlives it. */
+export const SAVE_PAGE_MESSAGE = 'PAGE_ANCHOR_SAVE_PAGE';
+
+export function takePageSnapshot(
+  url: string,
+  elements: readonly AnchorElement[],
+  pageTitle: string,
+  domAnchoringEnabled: boolean | undefined,
+  base: SyncBase
+): PageSnapshot {
+  const baseById = new Map(base.elements.map((el) => [el.id, el]));
+  return {
+    url,
+    pageTitle,
+    elements: [...elements],
+    ...(domAnchoringEnabled !== undefined ? { domAnchoringEnabled } : {}),
+    base: { elements: [...base.elements], revision: base.revision },
+    unchangedIds: elements.filter((el) => baseById.get(el.id) === el).map((el) => el.id),
+  };
+}
+
+export function isPageSnapshot(value: unknown): value is PageSnapshot {
+  if (!isPlainObject(value) || typeof value.url !== 'string' || typeof value.pageTitle !== 'string') return false;
+  if (!Array.isArray(value.elements) || !Array.isArray(value.unchangedIds) || !isPlainObject(value.base)) return false;
+  const { revision, elements } = value.base;
+  return Array.isArray(elements) && (revision === null || typeof revision === 'string');
+}
+
+export function savePageSnapshot(snapshot: PageSnapshot): Promise<SaveResult> {
+  const localById = new Map(snapshot.elements.map((el) => [el.id, el]));
+  const unchanged = new Set(snapshot.unchangedIds);
+  const baseElements = snapshot.base.elements.map((el) => (unchanged.has(el.id) ? (localById.get(el.id) ?? el) : el));
+  return savePageData(snapshot.url, snapshot.elements, snapshot.pageTitle, snapshot.domAnchoringEnabled, { elements: baseElements, revision: snapshot.base.revision });
 }
 
 function summarize(data: PageAnchorData): PageMetadataSummary {
@@ -384,7 +450,7 @@ function mergePages(pages: PageAnchorData[], normalizedUrl: string): PageAnchorD
     for (const el of page.elements) byId.set(el.id, el);
   }
   const newest = ordered[ordered.length - 1];
-  return { ...newest, normalizedUrl, elements: [...byId.values()] };
+  return { ...newest, normalizedUrl, elements: [...byId.values()], revision: newRevision(), parentRevision: null };
 }
 
 /** Re-keys every saved page under `mode`, merging pages that now share a key. Caller must already hold the write chain. */
@@ -435,9 +501,6 @@ export async function rekeySavedPages(): Promise<void> {
   });
 }
 
-/** Upper bound on an imported backup, to bound parsing cost and storage writes. */
-const MAX_BACKUP_CHARS = 5_000_000;
-
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -449,7 +512,7 @@ export async function exportAllDataAsJson(): Promise<string> {
   for (const [key, value] of Object.entries(allData)) {
     if (key.startsWith(STORAGE_NAMESPACE)) owned[key] = value;
   }
-  return JSON.stringify(owned, null, 2);
+  return JSON.stringify(owned);
 }
 
 function isFiniteNumber(value: unknown): value is number {
@@ -606,7 +669,7 @@ function sanitizeIndex(raw: Record<string, unknown>): PageIndex {
  * Imported pages and index entries are merged over the current ones.
  */
 export async function importDataFromJson(jsonStr: string): Promise<boolean> {
-  if (typeof jsonStr !== 'string' || jsonStr.length === 0 || jsonStr.length > MAX_BACKUP_CHARS) {
+  if (typeof jsonStr !== 'string' || jsonStr.length === 0) {
     return false;
   }
 
@@ -634,6 +697,12 @@ export async function importDataFromJson(jsonStr: string): Promise<boolean> {
     await enqueueWrite(async () => {
       const current = await storageGet(null);
       const currentIndex = isPlainObject(current[INDEX_KEY]) ? (current[INDEX_KEY] as PageIndex) : {};
+      // A restored page replaces what tabs hold, so it is written as made on top of the stored version.
+      for (const key of Object.keys(sanitized)) {
+        if (!key.startsWith(DATA_KEY_PREFIX)) continue;
+        const stored = isPageData(current[key]) ? current[key] : undefined;
+        sanitized[key] = { ...(sanitized[key] as PageAnchorData), revision: newRevision(), parentRevision: revisionOf(stored) };
+      }
       const merged: StoredItems = { ...current, ...sanitized };
       const index = reconcileIndex({ ...currentIndex, ...(importedIndex ?? {}) }, merged);
       await storageSet({ ...sanitized, [INDEX_KEY]: index });

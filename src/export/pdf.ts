@@ -67,7 +67,7 @@ export class PdfEncoder {
     if (image.width !== this.width) throw new Error(`Row width ${image.width} does not match ${this.width}`);
     for (let r = 0; r < image.height; r++) {
       this.held.push(rgbRow(image.data, r, this.width));
-      if ((this.current?.rows ?? 0) + this.held.length >= this.pageRows) {
+      if ((this.current?.rows ?? 0) + this.held.length > this.pageRows) {
         await this.breakPage();
       } else if (this.held.length >= this.searchRows * 2) {
         await this.compress(this.held.splice(0, this.held.length - this.searchRows));
@@ -91,8 +91,9 @@ export class PdfEncoder {
     return fewest <= this.width * QUIET_SHARE ? best : held.length;
   }
 
+  /** Runs once a row overflows the page, so the last held row always starts the next page. */
   private async breakPage(): Promise<void> {
-    const keep = this.quietCut();
+    const keep = Math.min(this.quietCut(), this.held.length - 1);
     await this.compress(this.held.slice(0, keep));
     this.held = this.held.slice(keep);
     await this.closePage();

@@ -495,6 +495,7 @@ export class CanvasEngine {
     this.resetGesture(false);
     this.elements = elements.map((el) => this.withMeasuredText(el));
     this.selectedElements = [];
+    this.anchorManager.retain(this.elements.flatMap((el) => (el.anchor ? [el.anchor] : [])));
     this.renderBase();
   }
 

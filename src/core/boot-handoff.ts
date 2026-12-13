@@ -4,6 +4,8 @@ import type { PageAnchorData } from '../types/storage.types';
 export interface BootHandoff {
   openToolbar: boolean;
   data?: PageAnchorData | null;
+  /** The URL `data` was read for. */
+  url?: string;
 }
 
 const HANDOFF_KEY = '__pageAnchorBootHandoff';

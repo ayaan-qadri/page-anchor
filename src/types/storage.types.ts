@@ -13,6 +13,10 @@ export interface PageAnchorData {
   domAnchoringEnabled?: boolean;
   /** Recently deleted element ids, so concurrent saves from several tabs cannot resurrect or lose drawings. */
   deletedIds?: string[];
+  /** Unique per write, so two tabs saving in the same millisecond still see each other's write. */
+  revision?: string;
+  /** The revision this write merged onto; a tab whose drawings came from that revision knows the writer saw all of them. */
+  parentRevision?: string | null;
 }
 
 export interface PageMetadataSummary {

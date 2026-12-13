@@ -50,6 +50,16 @@ describe('AreaSelector', () => {
     expect(document.activeElement).toBe(action('area-copy'));
   });
 
+  it('Enter on a focused button presses that button instead of capturing the whole screen', () => {
+    const { handlers } = open();
+    const cancel = action('area-close')!;
+    cancel.focus();
+    const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, composed: true });
+    cancel.dispatchEvent(enter);
+    expect(enter.defaultPrevented).toBe(false);
+    expect(handlers.capture).not.toHaveBeenCalled();
+  });
+
   it('ignores a click without a drag', () => {
     const { handlers } = open();
     drag([100, 100], [101, 102]);

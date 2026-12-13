@@ -7,6 +7,7 @@ import {
   normalizeKeyEvent,
   ShortcutManager,
 } from '../src/core/shortcuts';
+import { settingsFromStored } from '../src/core/storage';
 
 describe('Shortcuts Engine: Keyboard Normalization & Dispatching', () => {
   // Deterministic, non-Apple baseline for the cross-platform assertions below.
@@ -213,6 +214,15 @@ describe('Shortcuts Engine: Keyboard Normalization & Dispatching', () => {
       expect(
         normalizeKeyEvent({ key: 'z', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false } as KeyboardEvent)
       ).toBe('Mod+z');
+    });
+
+    it('keeps a recorded Control shortcut on Control after a reload', () => {
+      const recorded = normalizeKeyEvent({ key: 'j', code: 'KeyJ', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false } as KeyboardEvent);
+      const reloaded = settingsFromStored({ shortcuts: { 'tool-pen': recorded } }).shortcuts['tool-pen'];
+      const command = normalizeKeyEvent({ key: 'j', code: 'KeyJ', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false } as KeyboardEvent);
+      const control = normalizeKeyEvent({ key: 'j', code: 'KeyJ', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false } as KeyboardEvent);
+      expect(reloaded).toBe(control);
+      expect(reloaded).not.toBe(command);
     });
 
     it('renders Mod and Alt with Apple names', () => {

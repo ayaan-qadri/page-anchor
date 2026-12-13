@@ -195,6 +195,26 @@ describe('PdfEncoder', () => {
     }
   });
 
+  it('puts an image exactly one or two A4 pages tall on exactly that many pages, even across batches', async () => {
+    const width = 200;
+    const pageRows = rowsPerA4Page(width);
+    for (const sheets of [1, 2]) {
+      const height = pageRows * sheets;
+      // Blank margins around every sheet invite an early break.
+      const data = new Uint8ClampedArray(width * height * 4).fill(255);
+      for (let y = 0; y < height; y++) {
+        if (y % pageRows < 30 || y % pageRows >= pageRows - 30) continue;
+        for (let x = 0; x < width; x++) data.set([(x * 37 + y * 11) & 0xff, (y * 53) & 0xff, (x * y) & 0xff], (y * width + x) * 4);
+      }
+      const pdf = new PdfEncoder(width);
+      const split = Math.floor(height / 3);
+      await pdf.addRows({ width, height: split, data: data.subarray(0, width * split * 4) });
+      await pdf.addRows({ width, height: height - split, data: data.subarray(width * split * 4) });
+      const text = Buffer.from(await bytesOf(await pdf.finish())).toString('latin1');
+      expect([...text.matchAll(/\/Height (\d+)/g)].map((m) => Number(m[1]))).toEqual(Array(sheets).fill(pageRows));
+    }
+  });
+
   it('refuses to write an empty document', async () => {
     await expect(new PdfEncoder(10).finish()).rejects.toThrow(/No rows/);
   });

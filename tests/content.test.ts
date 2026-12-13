@@ -71,7 +71,7 @@ describe('Boot content script: stays out of the way until it is needed', () => {
     bootDefinition.main(ctx);
     await wait(20);
     expect(appLoads()).toBe(1);
-    expect(takeBootHandoff()).toEqual({ openToolbar: false, data });
+    expect(takeBootHandoff()).toEqual({ openToolbar: false, data, url: window.location.href });
   });
 
   it('loads the app with the toolbar open when the extension icon is clicked', async () => {

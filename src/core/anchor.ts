@@ -1160,7 +1160,8 @@ export class DOMAnchorManager {
   private keyOf(anchor: DOMAnchor): string {
     let key = this.keyByAnchor.get(anchor);
     if (key === undefined) {
-      key = `${anchor.selector}::${anchor.initialRect.left}::${anchor.initialRect.top}::${anchor.range?.left ?? ''}::${anchor.range?.top ?? ''}`;
+      // Every field, not just selector and position: a reordered list can put a different item at the same selector and spot.
+      key = JSON.stringify(anchor);
       this.keyByAnchor.set(anchor, key);
     }
     return key;
@@ -1231,6 +1232,15 @@ export class DOMAnchorManager {
 
   private isSearchDue(key: string, now: number): boolean {
     return now - (this.searchAt.get(key) ?? 0) >= SEARCH_INTERVAL_MS;
+  }
+
+  /** Drops what is remembered about anchors no longer drawn, so elements of pages left behind can be freed. */
+  public retain(anchors: Iterable<DOMAnchor>): void {
+    const keep = new Set<string>();
+    for (const anchor of anchors) keep.add(this.keyOf(anchor));
+    for (const map of [this.cache, this.lastElement, this.searchAt]) {
+      for (const key of map.keys()) if (!keep.has(key)) map.delete(key);
+    }
   }
 
   public invalidateCache(): void {
