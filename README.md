@@ -83,4 +83,4 @@ Bug reports and ideas are welcome: [open an issue](https://github.com/ayaan-qadr
 
 ## License
 
-[MIT](LICENSE). See [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
+[MIT](LICENSE). See [Releases](https://github.com/ayaan-qadri/page-anchor/releases) for what changed in each release.
