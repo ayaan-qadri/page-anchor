@@ -297,6 +297,8 @@ describe('Render cost: stroke outline cache and preview throttling', () => {
       expect(measure.mock.results[0].value.deltaY).toBe(1500);
       top = 10;
       target.dispatchEvent(new Event('scroll'));
+      // The pane scroll schedules a frame, which rebuilds the index.
+      engine.renderBase();
       measure.mockClear();
       engine.renderBase();
       expect(measure.mock.calls.map(([el]) => el.id)).toEqual(['501', '502']);

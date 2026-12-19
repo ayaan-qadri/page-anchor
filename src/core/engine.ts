@@ -212,9 +212,10 @@ export class CanvasEngine {
   constructor(container: HTMLElement, callbacks: EngineCallbacks = {}) {
     this.container = container;
     this.callbacks = callbacks;
+    // Pane scrolls, transitions and the watchdog can report many moves in one frame; they share the next frame's render.
     this.anchorManager = new DOMAnchorManager(() => {
       this.drawingIndex = null;
-      this.renderBase();
+      this.scheduleRender();
     });
 
     this.baseCanvas = this.createLayer('page-anchor-base-canvas', '2147483640');
@@ -282,7 +283,7 @@ export class CanvasEngine {
     this.themeKey = key;
     this.blendCache = new WeakMap();
     this.pageBlendCache = null;
-    this.onScroll();
+    this.scheduleRender();
   };
 
   /** Sites switch between light and dark by changing a class, attribute or style on the root, or by following the system setting. */
@@ -649,8 +650,8 @@ export class CanvasEngine {
     });
   };
 
-  private readonly onScroll = (): void => {
-    if (this.scrollRafId !== null) return;
+  private readonly scheduleRender = (): void => {
+    if (this.isDestroyed || this.scrollRafId !== null) return;
     this.scrollRafId = requestAnimationFrame(() => {
       this.scrollRafId = null;
       this.renderBase();
@@ -660,7 +661,7 @@ export class CanvasEngine {
   private bindEvents(): void {
     window.addEventListener('resize', this.onResize, { passive: true });
     // Capturing on the document also catches scrolling panes, whose anchored drawings move with their content.
-    document.addEventListener('scroll', this.onScroll, { capture: true, passive: true });
+    document.addEventListener('scroll', this.scheduleRender, { capture: true, passive: true });
     this.activeCanvas.addEventListener('pointerdown', this.onPointerDown);
     window.addEventListener('pointermove', this.onPointerMove);
     window.addEventListener('pointerup', this.onPointerUp);
@@ -1677,7 +1678,7 @@ export class CanvasEngine {
   public destroy(): void {
     this.resetGesture(false);
     window.removeEventListener('resize', this.onResize);
-    document.removeEventListener('scroll', this.onScroll, { capture: true });
+    document.removeEventListener('scroll', this.scheduleRender, { capture: true });
     this.activeCanvas.removeEventListener('pointerdown', this.onPointerDown);
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp);

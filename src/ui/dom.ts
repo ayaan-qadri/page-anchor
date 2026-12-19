@@ -8,14 +8,23 @@
  * `textContent` (or `setText`) so they are inserted as text, never parsed.
  */
 
+/** Markup is only ever a fixed bundled string, so each is parsed once and cloned after that. */
+const parsedMarkup = new Map<string, Node[]>();
+
 /**
  * Parses a static markup string into detached nodes. The HTML parser is used
  * only as a converter: scripts inside the string never execute, and the result
  * is adopted into the live document on insertion.
  */
 export function markupToNodes(markup: string): Node[] {
-  const doc = new DOMParser().parseFromString(`<body>${markup}</body>`, 'text/html');
-  return doc.body ? Array.from(doc.body.childNodes) : [];
+  let nodes = parsedMarkup.get(markup);
+  if (!nodes) {
+    const doc = new DOMParser().parseFromString(`<body>${markup}</body>`, 'text/html');
+    // Adopted so the cache does not keep each throwaway parser document alive.
+    nodes = doc.body ? Array.from(doc.body.childNodes).map((node) => document.adoptNode(node)) : [];
+    parsedMarkup.set(markup, nodes);
+  }
+  return nodes.map((node) => node.cloneNode(true));
 }
 
 /** Replaces an element's children with nodes parsed from trusted markup. */

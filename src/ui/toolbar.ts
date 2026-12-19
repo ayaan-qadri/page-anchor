@@ -1373,7 +1373,11 @@ export class FloatingToolbar {
     this.colorPopover.setAttribute('aria-label', isSelection ? 'Selection colour' : `${info.label} settings`);
 
     const toolIcon = this.colorPopover.querySelector<HTMLElement>('.pa-popover-tool-icon');
-    if (toolIcon) setMarkup(toolIcon, ICONS[isSelection ? 'selectAll' : info.icon]);
+    const iconName = isSelection ? 'selectAll' : info.icon;
+    if (toolIcon && toolIcon.dataset.icon !== iconName) {
+      setMarkup(toolIcon, ICONS[iconName]);
+      toolIcon.dataset.icon = iconName;
+    }
     const toolName = this.colorPopover.querySelector('.pa-popover-tool-name');
     if (toolName) toolName.textContent = isSelection ? `${this.engine.getSelectedElements().length} selected` : info.label;
 

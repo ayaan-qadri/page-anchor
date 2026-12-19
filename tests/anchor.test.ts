@@ -560,6 +560,33 @@ describe('DOM Anchoring Engine & Deterministic Positioning', () => {
       manager.destroy();
     });
 
+    it('re-measures without re-matching on a resize that follows a DOM change', async () => {
+      const el = document.createElement('p');
+      el.textContent = 'Quarterly revenue report for the northern region';
+      let left = 40;
+      el.getBoundingClientRect = () => mockRect(left, 100, 300, 20);
+      testDomContainer.appendChild(el);
+
+      const manager = new DOMAnchorManager();
+      const anchor = createDOMAnchor(el);
+      expect(manager.resolve(anchor).status).toBe('found');
+
+      testDomContainer.appendChild(document.createElement('hr'));
+      await new Promise((r) => setTimeout(r, 150));
+      expect(manager.resolve(anchor).element).toBe(el);
+
+      left = 90;
+      window.dispatchEvent(new Event('resize'));
+      await new Promise((r) => setTimeout(r, 150));
+      const walks = vi.spyOn(document, 'createTreeWalker');
+      const res = manager.resolve(anchor);
+      expect(res.element).toBe(el);
+      expect(res.deltaX).toBe(50);
+      expect(walks).not.toHaveBeenCalled();
+      walks.mockRestore();
+      manager.destroy();
+    });
+
     it('re-resolves scroll-sensitive anchors after the page scrolls', () => {
       const fixedEl = document.createElement('div');
       fixedEl.id = 'fixed-bar';

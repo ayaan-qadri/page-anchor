@@ -39,19 +39,78 @@ function viewportSize(): { width: number; height: number } {
 
 function scrollOffset(): Point {
   if (typeof window === 'undefined') return { x: 0, y: 0 };
-  return { x: window.scrollX, y: window.scrollY };
+  const frame = currentFrame();
+  frame.scroll ??= { x: window.scrollX, y: window.scrollY };
+  return frame.scroll;
+}
+
+interface LayoutStyle {
+  position: string;
+  scrolls: boolean;
+}
+
+/** Reads that stay valid while the extension's own code runs: scroll and computed style only change once the page's code or the browser runs again, so many anchors measured together share them. Dropped when the current task ends, or when the caller scrolls. */
+interface FrameReads {
+  scroll?: Point;
+  styles: Map<Element, LayoutStyle | null>;
+}
+
+let frameReads: FrameReads | null = null;
+
+function currentFrame(): FrameReads {
+  if (!frameReads) {
+    const frame: FrameReads = { styles: new Map() };
+    frameReads = frame;
+    queueMicrotask(() => {
+      if (frameReads === frame) frameReads = null;
+    });
+  }
+  return frameReads;
+}
+
+function resetFrameReads(): void {
+  frameReads = null;
 }
 
 // Text extraction. Every reader collapses whitespace the same way and skips script/style text and the extension's own UI, so text read at capture and at resolve time compares equal.
 
-function textWalker(root: Node): TreeWalker {
-  return document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
-    acceptNode(node) {
-      if (node.nodeType === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT;
+/** Text nodes under `root`, skipping script/style text and the extension's own UI. Filters in script rather than through a TreeWalker callback, which would cross into script once for every element and text node. */
+class TextWalker {
+  private readonly walker: TreeWalker;
+  private readonly skipped = new Map<Node, boolean>();
+
+  constructor(private readonly root: Node) {
+    this.walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  }
+
+  set currentNode(node: Node) {
+    this.walker.currentNode = node;
+  }
+
+  next(): Text | null {
+    for (let node = this.walker.nextNode(); node; node = this.walker.nextNode()) {
+      if (!this.isSkipped(node.parentNode)) return node as Text;
+    }
+    return null;
+  }
+
+  previous(): Text | null {
+    for (let node = this.walker.previousNode(); node; node = this.walker.previousNode()) {
+      if (!this.isSkipped(node.parentNode)) return node as Text;
+    }
+    return null;
+  }
+
+  private isSkipped(node: Node | null): boolean {
+    if (!node || node === this.root || node.nodeType !== Node.ELEMENT_NODE) return false;
+    let skipped = this.skipped.get(node);
+    if (skipped === undefined) {
       const el = node as Element;
-      return SKIPPED_TAGS.has(el.tagName) || el.id === HOST_ID ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
-    },
-  });
+      skipped = SKIPPED_TAGS.has(el.tagName) || el.id === HOST_ID || this.isSkipped(el.parentNode);
+      this.skipped.set(node, skipped);
+    }
+    return skipped;
+  }
 }
 
 function appendText(buffer: string, raw: string): string {
@@ -71,9 +130,9 @@ export function elementText(el: Element, max = QUOTE_LENGTH): string {
   let out = '';
   // An open shadow root holds what a web component actually shows.
   for (const root of el.shadowRoot ? [el.shadowRoot, el] : [el]) {
-    const walker = textWalker(root);
-    for (let node = walker.nextNode(); node && out.length <= max; node = walker.nextNode()) {
-      out = appendText(out, (node as Text).data);
+    const walker = new TextWalker(root);
+    for (let node = walker.next(); node && out.length <= max; node = walker.next()) {
+      out = appendText(out, node.data);
     }
   }
   return out.trim().slice(0, max).trimEnd();
@@ -82,11 +141,11 @@ export function elementText(el: Element, max = QUOTE_LENGTH): string {
 function textBefore(el: Element, max = CONTEXT_LENGTH): string {
   const root = document.body ?? document.documentElement;
   if (!root || !root.contains(el)) return '';
-  const walker = textWalker(root);
+  const walker = new TextWalker(root);
   walker.currentNode = el;
   let out = '';
-  for (let node = walker.previousNode(); node && out.trim().length < max; node = walker.previousNode()) {
-    if (node.nodeType === Node.TEXT_NODE) out = prependText(out, (node as Text).data);
+  for (let node = walker.previous(); node && out.trim().length < max; node = walker.previous()) {
+    out = prependText(out, node.data);
   }
   return out.trim().slice(-max).trimStart();
 }
@@ -96,11 +155,11 @@ function textAfter(el: Element, max = CONTEXT_LENGTH): string {
   if (!root || !root.contains(el)) return '';
   let last: Node = el;
   while (last.lastChild) last = last.lastChild;
-  const walker = textWalker(root);
+  const walker = new TextWalker(root);
   walker.currentNode = last;
   let out = '';
-  for (let node = walker.nextNode(); node && out.trim().length < max; node = walker.nextNode()) {
-    if (node.nodeType === Node.TEXT_NODE) out = appendText(out, (node as Text).data);
+  for (let node = walker.next(); node && out.trim().length < max; node = walker.next()) {
+    out = appendText(out, node.data);
   }
   return out.trim().slice(0, max).trimEnd();
 }
@@ -115,9 +174,8 @@ class TextIndex {
   private readonly position = new Map<Text, number>();
 
   constructor(root: Node) {
-    const walker = textWalker(root);
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      const text = node as Text;
+    const walker = new TextWalker(root);
+    for (let text = walker.next(); text; text = walker.next()) {
       let chunk = text.data.replace(/\s+/g, ' ');
       const drop = chunk.startsWith(' ') && (this.text === '' || this.text.endsWith(' '));
       if (drop) chunk = chunk.slice(1);
@@ -143,7 +201,7 @@ class TextIndex {
 
   /** Where the first non-space character of `el` sits in the index, or -1 when it has no indexed text. */
   startOf(el: Element): number {
-    const first = textWalker(el).nextNode() as Text | null;
+    const first = new TextWalker(el).next();
     const index = first ? this.position.get(first) : undefined;
     if (index === undefined) return -1;
     let start = this.starts[index];
@@ -175,21 +233,40 @@ class TextIndex {
     return { node, offset: data.length };
   }
 
-  rangeAt(start: number, length: number): Range | null {
+  spanAt(start: number, length: number): TextSpan | null {
     const from = this.boundary(start);
     const to = this.boundary(start + length - 1);
     if (!from || !to) return null;
-    const range = document.createRange();
-    range.setStart(from.node, from.offset);
-    range.setEnd(to.node, Math.min(to.offset + 1, to.node.data.length));
-    return range;
+    return { from, to: { node: to.node, offset: Math.min(to.offset + 1, to.node.data.length) } };
   }
+}
+
+/** A stretch of page text kept as boundary points rather than a live Range, which the browser would have to update on every page mutation. */
+interface TextSpan {
+  from: { node: Text; offset: number };
+  to: { node: Text; offset: number };
+}
+
+function spanRect(span: TextSpan): DOMRect | null {
+  const range = document.createRange();
+  range.setStart(span.from.node, span.from.offset);
+  range.setEnd(span.to.node, span.to.offset);
+  return firstRect(range);
 }
 
 // Similarity measures, all in [0, 1].
 
-function words(text: string): Set<string> {
-  return new Set(text.toLowerCase().split(/[\s.,;:!?()[\]{}"'`|/\\-]+/).filter(Boolean));
+const wordCache = new Map<string, ReadonlySet<string>>();
+const WORD_CACHE_LIMIT = 4096;
+
+function words(text: string): ReadonlySet<string> {
+  let set = wordCache.get(text);
+  if (!set) {
+    set = new Set(text.toLowerCase().split(/[\s.,;:!?()[\]{}"'`|/\\-]+/).filter(Boolean));
+    if (wordCache.size >= WORD_CACHE_LIMIT) wordCache.clear();
+    wordCache.set(text, set);
+  }
+  return set;
 }
 
 function textSimilarity(a: string, b: string): number {
@@ -468,7 +545,7 @@ const MAX_KEYWORDS = 8;
 
 /** Words in the element's text that neither neighbouring sibling has. */
 function distinctiveWords(el: Element, exact: string): string[] | undefined {
-  const own = words(exact);
+  const own = new Set(words(exact));
   for (const sibling of [el.previousElementSibling, el.nextElementSibling]) {
     if (!sibling) continue;
     for (const w of words(elementText(sibling))) own.delete(w);
@@ -477,10 +554,10 @@ function distinctiveWords(el: Element, exact: string): string[] | undefined {
   return [...own].slice(0, MAX_KEYWORDS);
 }
 
-function keepsKeywords(anchor: DOMAnchor, el: Element): boolean {
+function keepsKeywords(anchor: DOMAnchor, el: Element, text = elementText(el)): boolean {
   const keywords = anchor.keywords;
   if (!keywords || keywords.length === 0) return true;
-  const present = words(elementText(el));
+  const present = words(text);
   const hits = keywords.filter((w) => present.has(w)).length;
   return hits >= (keywords.length <= 2 ? keywords.length : Math.ceil(keywords.length / 2));
 }
@@ -513,10 +590,11 @@ function distanceToRect(rect: DOMRect, x: number, y: number): number {
 /** The word of `el` under (or within a few pixels of) a viewport point. Measured from text geometry rather than the browser's caret hit test, which would see the extension's drawing overlay on top of the page instead of the text. */
 function wordAt(el: Element, x: number, y: number): { node: Text; start: number; end: number; rect: DOMRect } | null {
   const range = document.createRange();
-  const walker = textWalker(el);
+  const walker = new TextWalker(el);
   let best: { node: Text; start: number; end: number; rect: DOMRect } | null = null;
   let bestDistance = WORD_SNAP_PX;
-  for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+  for (let node = walker.next(); node; node = walker.next()) {
+    if (!/\S/.test(node.data)) continue;
     range.selectNodeContents(node);
     const nodeRects = Array.from(range.getClientRects());
     if (!nodeRects.some((r) => distanceToRect(r, x, y) <= bestDistance)) continue;
@@ -564,16 +642,28 @@ function overflowScrolls(value: string): boolean {
   return value === 'auto' || value === 'scroll' || value === 'overlay';
 }
 
+function layoutStyle(el: Element): LayoutStyle | null {
+  const { styles } = currentFrame();
+  let style = styles.get(el);
+  if (style === undefined) {
+    try {
+      const computed = getComputedStyle(el);
+      style = { position: computed.position, scrolls: overflowScrolls(computed.overflowY) || overflowScrolls(computed.overflowX) };
+    } catch {
+      style = null;
+    }
+    styles.set(el, style);
+  }
+  return style;
+}
+
 /** The nearest scrolling pane between `el` and the page, if any. */
 function scrollPaneOf(el: Element): Element | null {
   if (typeof getComputedStyle !== 'function') return null;
   for (let cur = el.parentElement; cur && cur !== document.body && cur !== document.documentElement; cur = cur.parentElement) {
-    try {
-      const style = getComputedStyle(cur);
-      if (overflowScrolls(style.overflowY) || overflowScrolls(style.overflowX)) return cur;
-    } catch {
-      return null;
-    }
+    const style = layoutStyle(cur);
+    if (!style) return null;
+    if (style.scrolls) return cur;
   }
   return null;
 }
@@ -644,10 +734,9 @@ function legacyQuoteMatches(anchor: DOMAnchor, el: Element): boolean {
   return !snippet || elementText(el, Math.max(QUOTE_LENGTH, snippet.length)).includes(snippet);
 }
 
-function quoteSimilarity(anchor: DOMAnchor, el: Element): number {
+function quoteSimilarity(anchor: DOMAnchor, text: string): number {
   const exact = anchor.textQuote?.exact;
   if (!exact) return 1;
-  const text = elementText(el);
   if (text === exact) return 1;
   // Anchors saved before quotes were full-length kept only the first 80 characters.
   if (exact.length >= 80 && text.startsWith(exact)) return 1;
@@ -673,8 +762,10 @@ function tagMatches(anchor: DOMAnchor, el: Element): boolean {
 /** Cheap check that a remembered or selector-found element is still the anchored one: same tag, text, attributes and neighbours. */
 function isSameElement(anchor: DOMAnchor, el: Element, minTextSimilarity = 1): boolean {
   if (!el.isConnected || !tagMatches(anchor, el)) return false;
-  if (anchor.textQuote?.exact && quoteSimilarity(anchor, el) < minTextSimilarity) return false;
-  if (minTextSimilarity < 1 && !keepsKeywords(anchor, el)) return false;
+  const checksKeywords = minTextSimilarity < 1 && !!anchor.keywords?.length;
+  const text = anchor.textQuote?.exact || checksKeywords ? elementText(el) : '';
+  if (anchor.textQuote?.exact && quoteSimilarity(anchor, text) < minTextSimilarity) return false;
+  if (checksKeywords && !keepsKeywords(anchor, el, text)) return false;
   const { matched, total } = attributeScore(anchor, el);
   if (matched < total) return false;
   if (!anchor.tag) return true;
@@ -775,13 +866,14 @@ function scoreCandidate(anchor: DOMAnchor, el: Element, hits: { primary: Element
   const trustedPrimary = isPrimary && isIdSelector(anchor.selector);
   const hasQuote = !!anchor.textQuote?.exact;
 
-  const textSim = quoteSimilarity(anchor, el);
+  const text = hasQuote ? elementText(el) : '';
+  const textSim = quoteSimilarity(anchor, text);
   const knownContext = contextSimilarity(el, anchor.textQuote);
   const context = knownContext ?? 0;
   // Identical text is enough (look-alikes are settled by the ambiguity check). Edited text must keep what set the element apart and mostly match, counting familiar surroundings when known.
   if (hasQuote && !trustedPrimary && textSim < 1) {
     const support = knownContext === null ? textSim : (textSim + knownContext) / 2;
-    if (textSim < 0.5 || support < 0.8 || !keepsKeywords(anchor, el)) return null;
+    if (textSim < 0.5 || support < 0.8 || !keepsKeywords(anchor, el, text)) return null;
   }
   const { matched, total } = attributeScore(anchor, el);
   if (!hasQuote && !isPrimary && !hits.fallbacks.has(el) && matched === 0 && context < 0.5) return null;
@@ -881,8 +973,8 @@ function isElementHidden(el: Element, rect: DOMRect): boolean {
   return false;
 }
 
-/** Where the anchored word sits now, if it can still be found inside the element. */
-function locateRange(el: Element, range: RangeAnchor): DOMRect | null {
+/** The anchored word inside the element, if it can still be found there. */
+function locateRange(el: Element, range: RangeAnchor): TextSpan | null {
   const index = new TextIndex(el);
   let best = -1;
   let bestScore = -1;
@@ -898,8 +990,7 @@ function locateRange(el: Element, range: RangeAnchor): DOMRect | null {
     }
   }
   if (best < 0) return null;
-  const domRange = index.rangeAt(best, range.exact.length);
-  return domRange ? firstRect(domRange) : null;
+  return index.spanAt(best, range.exact.length);
 }
 
 interface Layout {
@@ -908,20 +999,15 @@ interface Layout {
   clip?: BoundingBox;
 }
 
-function measureLayout(anchor: DOMAnchor, el: Element): Layout {
+function measureLayout(anchor: DOMAnchor, el: Element, scroll: Point): Layout {
   let scrollSensitive = false;
   let clip: BoundingBox | undefined;
   if (typeof getComputedStyle !== 'function') return { scrollSensitive };
-  const scroll = scrollOffset();
   for (let cur: Element | null = el; cur && cur !== document.documentElement; cur = cur.parentElement) {
-    let style: CSSStyleDeclaration;
-    try {
-      style = getComputedStyle(cur);
-    } catch {
-      break;
-    }
+    const style = layoutStyle(cur);
+    if (!style) break;
     if (style.position === 'fixed' || style.position === 'sticky') scrollSensitive = true;
-    if (anchor.scrollClip && !clip && cur !== el && cur !== document.body && (overflowScrolls(style.overflowY) || overflowScrolls(style.overflowX))) {
+    if (anchor.scrollClip && !clip && cur !== el && cur !== document.body && style.scrolls) {
       const rect = cur.getBoundingClientRect();
       const html = cur as HTMLElement;
       const left = rect.left + (html.clientLeft || 0);
@@ -938,24 +1024,33 @@ function measureLayout(anchor: DOMAnchor, el: Element): Layout {
   return { scrollSensitive, clip };
 }
 
-function measure(anchor: DOMAnchor, el: Element): { resolved: ResolvedAnchor; scrollSensitive: boolean } {
+interface Measurement {
+  resolved: ResolvedAnchor;
+  scrollSensitive: boolean;
+  rect: DOMRect;
+  scroll: Point;
+}
+
+/** `findWord` locates the anchored word; the manager hands back the one found last time while the page's text is unchanged. */
+function measure(anchor: DOMAnchor, el: Element, findWord: () => TextSpan | null = () => (anchor.range ? locateRange(el, anchor.range) : null)): Measurement {
   const rect = el.getBoundingClientRect();
-  const { scrollSensitive, clip } = measureLayout(anchor, el);
+  const scroll = scrollOffset();
+  const { scrollSensitive, clip } = measureLayout(anchor, el, scroll);
   const withClip = clip ? { clip } : {};
   if (isElementHidden(el, rect)) {
-    return { resolved: { element: el, deltaX: 0, deltaY: 0, status: 'hidden', ...withClip }, scrollSensitive };
+    return { resolved: { element: el, deltaX: 0, deltaY: 0, status: 'hidden', ...withClip }, scrollSensitive, rect, scroll };
   }
-  const scroll = scrollOffset();
   let deltaX = Math.round(rect.left + scroll.x) - anchor.initialRect.left;
   let deltaY = Math.round(rect.top + scroll.y) - anchor.initialRect.top;
   if (anchor.range) {
-    const word = locateRange(el, anchor.range);
+    const found = findWord();
+    const word = found ? spanRect(found) : null;
     if (word) {
       deltaX = Math.round(word.left + scroll.x) - anchor.range.left;
       deltaY = Math.round(word.top + scroll.y) - anchor.range.top;
     }
   }
-  return { resolved: { element: el, deltaX, deltaY, status: 'found', ...withClip }, scrollSensitive };
+  return { resolved: { element: el, deltaX, deltaY, status: 'found', ...withClip }, scrollSensitive, rect, scroll };
 }
 
 const ORPHANED: ResolvedAnchor = { element: null, deltaX: 0, deltaY: 0, status: 'orphaned' };
@@ -981,6 +1076,10 @@ interface CachedResolution {
   searched: boolean;
   /** Layout generation the geometry was measured in. */
   layoutGen: number;
+  /** Where the anchored word was found, reusable until the page's text or structure changes. */
+  word?: TextSpan | null;
+  /** DOM generation `word` was found in. */
+  domGen: number;
   /** Element's document position when measured, so the layout watchdog can spot moves no event reported. */
   docLeft: number;
   docTop: number;
@@ -993,7 +1092,14 @@ const INVALIDATE_THROTTLE_MS = 100;
 /** Catches layout changes no event reports (CSS transitions, animations, hover growth). */
 const LAYOUT_WATCH_MS = 500;
 const LAYOUT_WATCH_LIMIT = 400;
+/** Anchors away from the screen are re-checked this many per tick, in turn, on top of every anchor near it. */
+const LAYOUT_WATCH_ROTATION = 100;
 const LAYOUT_ATTRIBUTES = ['class', 'style', 'open', 'hidden', 'src', 'width', 'height'];
+
+/** Attribute changes other than `src` can move elements but cannot change which element an anchor matches: its text, observed attributes and neighbours stay the same. */
+function changesStructure(record: MutationRecord): boolean {
+  return record.type !== 'attributes' || record.attributeName === 'src';
+}
 
 export class DOMAnchorManager {
   private cache = new Map<string, CachedResolution>();
@@ -1004,6 +1110,8 @@ export class DOMAnchorManager {
   private scrollY = 0;
   /** Set by any DOM mutation until the next invalidation, so cache hits only pay for `isConnected` when nodes may have gone. */
   private domChanged = false;
+  /** Bumped by every change to the page's text or structure. */
+  private domGen = 0;
   /** Bumped when positions may have changed but the DOM did not (pane scroll, resize), so only geometry is re-measured. */
   private layoutGen = 0;
   private searchAt = new Map<string, number>();
@@ -1013,7 +1121,10 @@ export class DOMAnchorManager {
   private listeners = typeof AbortController !== 'undefined' ? new AbortController() : null;
   private onPositionsChanged?: () => void;
   private invalidateTimer: number | null = null;
+  /** The throttled invalidation must re-match elements, not only re-measure them. */
+  private invalidateDom = false;
   private layoutWatchTimer: number | null = null;
+  private watchTurn = 0;
   private destroyed = false;
 
   constructor(onPositionsChanged?: () => void) {
@@ -1037,24 +1148,37 @@ export class DOMAnchorManager {
       { capture: true, passive: true, signal }
     );
 
-    const scheduleInvalidate = () => this.scheduleInvalidate();
+    const scheduleLayout = () => this.scheduleInvalidate(false);
     // Shares the throttle with the root ResizeObserver, which fires for the same resize, so layout is re-resolved once.
-    window.addEventListener('resize', scheduleInvalidate, { passive: true, signal });
-    window.addEventListener('load', scheduleInvalidate, { signal });
+    window.addEventListener('resize', scheduleLayout, { passive: true, signal });
+    window.addEventListener('load', scheduleLayout, { signal });
     // Images and iframes finishing their load shift layout; `load` does not bubble, so capture it.
-    document.addEventListener('load', scheduleInvalidate, { capture: true, passive: true, signal });
-    document.addEventListener('toggle', scheduleInvalidate, { capture: true, passive: true, signal });
+    document.addEventListener('load', scheduleLayout, { capture: true, passive: true, signal });
+    document.addEventListener('toggle', scheduleLayout, { capture: true, passive: true, signal });
     document.addEventListener('transitionend', () => this.invalidateLayout(), { capture: true, passive: true, signal });
-    document.fonts?.ready?.then(scheduleInvalidate).catch(() => {});
+    document.fonts?.ready?.then(scheduleLayout).catch(() => {});
 
     const root = document.documentElement;
     if (!root) return;
 
     if (typeof MutationObserver !== 'undefined') {
       this.mutationObserver = new MutationObserver((records) => {
-        if (records.every((r) => this.isOwnNode(r.target))) return;
-        this.domChanged = true;
-        this.scheduleInvalidate();
+        let changed = false;
+        let structural = false;
+        for (const record of records) {
+          if (this.isOwnNode(record.target)) continue;
+          changed = true;
+          if (changesStructure(record)) {
+            structural = true;
+            break;
+          }
+        }
+        if (!changed) return;
+        if (structural) {
+          this.domChanged = true;
+          this.domGen++;
+        }
+        this.scheduleInvalidate(structural);
       });
       // Observing the root (not body) keeps working when a page swaps out <body>.
       this.mutationObserver.observe(root, {
@@ -1067,7 +1191,7 @@ export class DOMAnchorManager {
     }
 
     if (typeof ResizeObserver !== 'undefined') {
-      this.resizeObserver = new ResizeObserver(scheduleInvalidate);
+      this.resizeObserver = new ResizeObserver(scheduleLayout);
       this.resizeObserver.observe(root);
       this.observeBodyResize();
     }
@@ -1080,16 +1204,27 @@ export class DOMAnchorManager {
     return !!el && (el.id === HOST_ID || !!el.closest?.(`#${HOST_ID}`));
   }
 
-  /** Throttled rather than debounced so a continuously animating page still gets periodic updates. */
-  private scheduleInvalidate(): void {
-    if (this.destroyed || this.invalidateTimer !== null) return;
+  /** Throttled rather than debounced so a continuously animating page still gets periodic updates. `dom` asks for elements to be matched again, not only re-measured. */
+  private scheduleInvalidate(dom: boolean): void {
+    if (this.destroyed) return;
+    if (dom) this.invalidateDom = true;
+    if (this.invalidateTimer !== null) return;
     this.invalidateTimer = window.setTimeout(() => {
       this.invalidateTimer = null;
       if (this.destroyed) return;
       this.observeBodyResize();
-      this.invalidateCache();
+      if (this.invalidateDom) this.invalidateCache();
+      else this.invalidateGeometry();
       this.onPositionsChanged?.();
     }, INVALIDATE_THROTTLE_MS);
+  }
+
+  /** Keeps every found element and re-measures it on the next resolve; anchors still missing look again, since a changed class can make a fallback selector match. */
+  private invalidateGeometry(): void {
+    this.layoutGen++;
+    for (const [key, entry] of this.cache) {
+      if (!entry.resolved.element) this.cache.delete(key);
+    }
   }
 
   /** Positions moved without DOM changes: keep each anchor's element, re-measure its geometry on the next resolve. */
@@ -1098,22 +1233,35 @@ export class DOMAnchorManager {
     this.onPositionsChanged?.();
   }
 
-  /** Re-measures found anchors to spot moves no event reported, and re-renders once a throttled search is due again for anchors still missing. */
+  /** Re-measures found anchors to spot moves no event reported, and re-renders once a throttled search is due again for anchors still missing. Anchors near the screen are checked every tick; the rest take turns. */
   private watchLayout(): void {
     if (this.destroyed || this.cache.size === 0 || (typeof document !== 'undefined' && document.hidden)) return;
+    const scrollX = window.scrollX;
+    const scrollY = window.scrollY;
+    const { width: vw, height: vh } = viewportSize();
+    const size = this.cache.size;
+    const turnStart = this.watchTurn % size;
+    this.watchTurn = turnStart + LAYOUT_WATCH_ROTATION;
+    let index = -1;
     let checked = 0;
     let retry = false;
     const now = Date.now();
     for (const [key, entry] of this.cache) {
+      index++;
       const el = entry.resolved.element;
       if (!el) {
         if (!entry.searched && this.isSearchDue(key, now)) retry = true;
         continue;
       }
-      if (entry.resolved.status !== 'found' || ++checked > LAYOUT_WATCH_LIMIT) continue;
+      if (entry.resolved.status !== 'found' || checked >= LAYOUT_WATCH_LIMIT) continue;
+      const nearScreen =
+        entry.scrollSensitive ||
+        (entry.docLeft < scrollX + 2 * vw && entry.docLeft + entry.width > scrollX - vw && entry.docTop < scrollY + 2 * vh && entry.docTop + entry.height > scrollY - vh);
+      if (!nearScreen && (index - turnStart + size) % size >= LAYOUT_WATCH_ROTATION) continue;
+      checked++;
       const rect = el.getBoundingClientRect();
-      const left = rect.left + (entry.scrollSensitive ? entry.scrollX : window.scrollX);
-      const top = rect.top + (entry.scrollSensitive ? entry.scrollY : window.scrollY);
+      const left = rect.left + (entry.scrollSensitive ? entry.scrollX : scrollX);
+      const top = rect.top + (entry.scrollSensitive ? entry.scrollY : scrollY);
       if (Math.abs(left - entry.docLeft) > 0.5 || Math.abs(top - entry.docTop) > 0.5 || Math.abs(rect.width - entry.width) > 0.5 || Math.abs(rect.height - entry.height) > 0.5) {
         this.invalidateLayout();
         return;
@@ -1153,6 +1301,7 @@ export class DOMAnchorManager {
   /** Scroll position used for fixed/sticky anchors; the engine refreshes it once per render. */
   public syncScroll(): void {
     if (typeof window === 'undefined') return;
+    resetFrameReads();
     this.scrollX = window.scrollX;
     this.scrollY = window.scrollY;
   }
@@ -1188,7 +1337,7 @@ export class DOMAnchorManager {
         const scrollValid = !cached.scrollSensitive || (cached.scrollX === this.scrollX && cached.scrollY === this.scrollY);
         const connected = !this.domChanged || element.isConnected;
         if (connected && scrollValid && cached.layoutGen === this.layoutGen) return cached.resolved;
-        if (connected) return this.store(key, anchor, element, cached.searched);
+        if (connected) return this.store(key, anchor, element, cached.searched, cached);
       } else if (cached.searched || !this.isSearchDue(key, Date.now())) {
         return cached.resolved;
       }
@@ -1210,6 +1359,7 @@ export class DOMAnchorManager {
         scrollSensitive: false,
         searched: searchDue,
         layoutGen: this.layoutGen,
+        domGen: this.domGen,
         docLeft: 0,
         docTop: 0,
         width: 0,
@@ -1223,9 +1373,10 @@ export class DOMAnchorManager {
     return this.store(key, anchor, element, searchDue);
   }
 
-  private store(key: string, anchor: DOMAnchor, element: Element, searched: boolean): ResolvedAnchor {
-    const { resolved, scrollSensitive } = measure(anchor, element);
-    const rect = element.getBoundingClientRect();
+  private store(key: string, anchor: DOMAnchor, element: Element, searched: boolean, previous?: CachedResolution): ResolvedAnchor {
+    let word = previous && previous.resolved.element === element && previous.domGen === this.domGen ? previous.word : undefined;
+    const findWord = () => (word === undefined ? (word = anchor.range ? locateRange(element, anchor.range) : null) : word);
+    const { resolved, scrollSensitive, rect, scroll } = measure(anchor, element, findWord);
     this.cache.set(key, {
       resolved,
       scrollX: this.scrollX,
@@ -1233,8 +1384,10 @@ export class DOMAnchorManager {
       scrollSensitive,
       searched,
       layoutGen: this.layoutGen,
-      docLeft: rect.left + (scrollSensitive ? this.scrollX : window.scrollX),
-      docTop: rect.top + (scrollSensitive ? this.scrollY : window.scrollY),
+      word,
+      domGen: this.domGen,
+      docLeft: rect.left + (scrollSensitive ? this.scrollX : scroll.x),
+      docTop: rect.top + (scrollSensitive ? this.scrollY : scroll.y),
       width: rect.width,
       height: rect.height,
     });
@@ -1258,6 +1411,7 @@ export class DOMAnchorManager {
     this.cache.clear();
     this.pageIndex = null;
     this.domChanged = false;
+    this.invalidateDom = false;
   }
 
   public destroy(): void {

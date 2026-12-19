@@ -411,29 +411,25 @@ export class ShortcutManager {
   }
 
   private handleKeyDown(e: KeyboardEvent): void {
-    if (isEditableTarget(e) && e.key !== 'Escape') {
-      return;
-    }
-
     const pressedKey = normalizeKeyEvent(e);
     if (!pressedKey) return;
+    const action = this.matchingAction(pressedKey);
+    // Runs on every page for every key, so the event-path walk waits until a shortcut actually matches.
+    if (!action || (isEditableTarget(e) && e.key !== 'Escape')) return;
 
+    e.preventDefault();
+    e.stopPropagation();
+    this.listeners.forEach((fn) => fn(action, e));
+  }
+
+  private matchingAction(pressedKey: string): ShortcutAction | null {
     const isDrawingActive = this.activeModeGetter ? this.activeModeGetter() : true;
-
     for (const [actionId, shortcutKey] of Object.entries(this.activeShortcuts)) {
-      if (this.isMatch(pressedKey, shortcutKey)) {
-        const isGlobalToggle = actionId === 'toggle-active' || actionId === 'action-toggle-toolbar';
-
-        if (!isDrawingActive && !isGlobalToggle) {
-          continue;
-        }
-
-        e.preventDefault();
-        e.stopPropagation();
-        this.listeners.forEach((fn) => fn(actionId as ShortcutAction, e));
-        return;
-      }
+      if (!this.isMatch(pressedKey, shortcutKey)) continue;
+      const isGlobalToggle = actionId === 'toggle-active' || actionId === 'action-toggle-toolbar';
+      if (isDrawingActive || isGlobalToggle) return actionId as ShortcutAction;
     }
+    return null;
   }
 
   private isMatch(pressed: string, registered: string): boolean {
