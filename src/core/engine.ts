@@ -10,9 +10,11 @@ import {
 } from '../types/engine.types';
 import { OrphanedAnchorMode } from '../types/storage.types';
 import { DOMAnchorManager } from './anchor';
+import { DrawingIndex } from './drawing-index';
 import { DARK_BACKGROUND_STRENGTH, blendAt, blendForBox, fillHighlightBar, intensityToOpacity, pageBlend, straightenHighlight, themeSignature, type HighlightBlend } from './highlighter';
 import {
   computeBoundingBox,
+  fillFreehandOutline,
   FreehandOutline,
   FreehandStrokeRenderOptions,
   getFreehandOutline,
@@ -37,6 +39,7 @@ const SELECTION_BADGE_BG = 'rgba(56, 70, 106, 0.94)';
 
 const ORPHAN_DIM_FACTOR = 0.35;
 const REANCHOR_MAX_ELEMENTS = 50;
+const MIN_INDEXED_ELEMENTS = 256;
 const TEXT_FONT_FAMILY = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
 const TEXT_PADDING = 6;
 const TEXT_MIN_WIDTH = 60;
@@ -135,6 +138,7 @@ export class CanvasEngine {
   private container: HTMLElement;
 
   private elements: AnchorElement[] = [];
+  private drawingIndex: DrawingIndex | null = null;
   private selectedElements: AnchorElement[] = [];
   private reportedSelection: { list: AnchorElement[]; size: number } = { list: [], size: 0 };
   private isDraggingSelected = false;
@@ -169,6 +173,7 @@ export class CanvasEngine {
   private isPointerDown = false;
   private pointerId: number | null = null;
   private currentStrokePoints: Point[] = [];
+  private previewOutline: { count: number; width: number; outline: FreehandOutline } | null = null;
   private shapeStartPoint: Point | null = null;
   private currentShape: ShapeElement | null = null;
 
@@ -208,6 +213,7 @@ export class CanvasEngine {
     this.container = container;
     this.callbacks = callbacks;
     this.anchorManager = new DOMAnchorManager(() => {
+      this.drawingIndex = null;
       this.renderBase();
     });
 
@@ -336,6 +342,7 @@ export class CanvasEngine {
 
   public setDomAnchoringEnabled(enabled: boolean): void {
     this.isDomAnchoringEnabled = enabled;
+    this.drawingIndex = null;
     this.anchorManager.invalidateCache();
     this.pruneHiddenSelection();
     this.renderBase();
@@ -411,11 +418,9 @@ export class CanvasEngine {
   public setTool(tool: ToolType): void {
     this.resetGesture(true);
     this.activeTool = tool;
-    if (tool !== 'select') {
-      this.selectedElements = [];
-    }
     this.updateCursor();
-    this.renderBase();
+    // The preview lives on a separate canvas. Only selection outlines need a base repaint.
+    if (tool !== 'select') this.clearSelection();
   }
 
   public getTool(): ToolType {
@@ -469,8 +474,7 @@ export class CanvasEngine {
     } else {
       this.activeCanvas.style.pointerEvents = 'none';
       this.activeCanvas.style.cursor = 'default';
-      this.selectedElements = [];
-      this.renderBase();
+      this.clearSelection();
     }
   }
 
@@ -697,6 +701,7 @@ export class CanvasEngine {
     this.pendingTextPoint = null;
 
     this.currentStrokePoints = [];
+    this.previewOutline = null;
     this.shapeStartPoint = null;
     this.currentShape = null;
     this.isDraggingSelected = false;
@@ -869,6 +874,7 @@ export class CanvasEngine {
     }
 
     if (this.activeTool === 'pen' || this.activeTool === 'highlighter') {
+      const before = this.currentStrokePoints.length;
       for (const ev of events) {
         const pt = this.clientToDoc(ev.clientX, ev.clientY, ev.pressure);
         const last = this.currentStrokePoints[this.currentStrokePoints.length - 1];
@@ -876,7 +882,7 @@ export class CanvasEngine {
           this.currentStrokePoints.push(pt);
         }
       }
-      this.scheduleActiveStrokeDraw();
+      if (before !== this.currentStrokePoints.length) this.scheduleActiveStrokeDraw();
       return;
     }
 
@@ -1013,9 +1019,13 @@ export class CanvasEngine {
       stroke.anchor = this.anchorManager.captureAnchor(stroke.bbox, points[0]);
     }
 
-    // The preview was traced from the raw points; reusing that outline stops the stroke reshaping on lift.
+    // A final pointer move can arrive between the last preview frame and lift.
     if (raw.length > 1 && !straight) {
-      this.strokeOutlines.set(stroke, getFreehandOutline(raw, strokeRenderOptions(type, width)));
+      const preview = this.previewOutline;
+      const outline = preview?.count === raw.length && preview.width === width
+        ? preview.outline
+        : getFreehandOutline(raw, strokeRenderOptions(type, width));
+      this.strokeOutlines.set(stroke, outline);
     }
 
     this.elements.push(stroke);
@@ -1039,16 +1049,42 @@ export class CanvasEngine {
     this.renderBase();
   }
 
-  private eraseAtPoints(points: Point[]): void {
-    const prevCount = this.elements.length;
-    this.elements = this.elements.filter((el) => {
-      const local = this.toElementSpace(el);
-      if (!local) return true;
-      return !points.some((pt) => (!local.clip || containsPoint(local.clip, pt)) && isPointNearElement({ x: pt.x - local.x, y: pt.y - local.y }, el, 12));
+  /** Query the pre-drag positions of both stationary and moving drawings. */
+  private candidates(minY: number, maxY: number): readonly AnchorElement[] {
+    if (this.drawingIndex?.elements !== this.elements) this.drawingIndex = null;
+    if (this.elements.length < MIN_INDEXED_ELEMENTS || (this.isDomAnchoringEnabled && this.anchorManager.hasPendingMutations)) {
+      this.drawingIndex = null;
+      return this.elements;
+    }
+    if (!this.drawingIndex && this.draggedSet) return this.elements;
+    this.drawingIndex ??= new DrawingIndex(this.elements);
+    this.drawingIndex.extend((el) => {
+      if (!this.isDomAnchoringEnabled || !el.anchor) return el.bbox;
+      const eff = this.getElementEffectiveBBox(el);
+      return !eff.clip && this.anchorManager.hasStablePosition(el.anchor) ? eff.bbox : null;
     });
-    if (this.elements.length !== prevCount) {
-      const remaining = new Set(this.elements);
-      this.selectedElements = this.selectedElements.filter((el) => remaining.has(el));
+    const dy = this.dragOffset.y;
+    return this.drawingIndex.query(minY - Math.max(0, dy), maxY - Math.min(0, dy));
+  }
+
+  private eraseAtPoints(points: Point[]): void {
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const pt of points) {
+      minY = Math.min(minY, pt.y);
+      maxY = Math.max(maxY, pt.y);
+    }
+    const erased = new Set<AnchorElement>();
+    for (const el of this.candidates(minY - 12, maxY + 12)) {
+      const local = this.toElementSpace(el);
+      if (!local) continue;
+      if (points.some((pt) => (!local.clip || containsPoint(local.clip, pt)) && isPointNearElement({ x: pt.x - local.x, y: pt.y - local.y }, el, 12))) {
+        erased.add(el);
+      }
+    }
+    if (erased.size) {
+      this.elements = this.elements.filter((el) => !erased.has(el));
+      this.selectedElements = this.selectedElements.filter((el) => !erased.has(el));
       this.eraseChangedPending = true;
       this.renderBase();
     }
@@ -1073,8 +1109,9 @@ export class CanvasEngine {
   }
 
   private hitTest(pt: Point): AnchorElement | null {
-    for (let i = this.elements.length - 1; i >= 0; i--) {
-      const el = this.elements[i];
+    const candidates = this.candidates(pt.y - 8, pt.y + 8);
+    for (let i = candidates.length - 1; i >= 0; i--) {
+      const el = candidates[i];
       const offset = this.toElementSpace(el);
       if (offset && (!offset.clip || containsPoint(offset.clip, pt)) && isPointNearElement({ x: pt.x - offset.x, y: pt.y - offset.y }, el, 8)) {
         return el;
@@ -1185,15 +1222,24 @@ export class CanvasEngine {
       layerCtx.globalAlpha = this.highlighterOpacity;
       const straight = straightenHighlight(this.currentStrokePoints);
       if (straight) fillHighlightBar(layerCtx, straight[0], straight[1], this.highlighterWidth);
-      else renderFreehandStroke(layerCtx, this.currentStrokePoints, strokeRenderOptions('highlighter', this.highlighterWidth));
+      else this.drawFreehandPreview(layerCtx, 'highlighter', this.highlighterWidth);
       layerCtx.restore();
       return;
     }
 
     this.beginDocTransform(ctx);
     ctx.fillStyle = this.strokeColor;
-    renderFreehandStroke(ctx, this.currentStrokePoints, strokeRenderOptions(this.activeTool, this.strokeWidth));
+    this.drawFreehandPreview(ctx, 'pen', this.strokeWidth);
     ctx.restore();
+  }
+
+  private drawFreehandPreview(ctx: CanvasRenderingContext2D, type: StrokeElement['type'], width: number): void {
+    const points = this.currentStrokePoints;
+    const options = strokeRenderOptions(type, width);
+    if (points.length < 2) return renderFreehandStroke(ctx, points, options);
+    const outline = getFreehandOutline(points, options);
+    this.previewOutline = { count: points.length, width, outline };
+    fillFreehandOutline(ctx, outline);
   }
 
   private drawActiveShape(): void {
@@ -1234,7 +1280,8 @@ export class CanvasEngine {
       maxY: window.scrollY + this.viewportHeight + 20,
     };
 
-    for (const el of this.elements) {
+    const candidates = this.candidates(viewportBox.minY, viewportBox.maxY);
+    for (const el of candidates) {
       const eff = this.getElementEffectiveBBox(el);
       if (this.isHidden(eff)) continue;
       // Viewport frustum culling is always on: an element whose effective
@@ -1244,7 +1291,7 @@ export class CanvasEngine {
       this.renderSingleElementWithOffset(target, el, eff);
     }
 
-    this.renderSelection(ctx, viewportBox);
+    this.renderSelection(ctx, viewportBox, candidates);
     ctx.restore();
     // A layer is only cleared when it was drawn on, so pages without highlights pay nothing for them.
     for (const blend of HIGHLIGHT_BLENDS) {
@@ -1497,26 +1544,30 @@ export class CanvasEngine {
     ctx.restore();
   }
 
-  private renderSelection(ctx: CanvasRenderingContext2D, viewportBox: BoundingBox): void {
-    const visible = this.selectedElements.filter((el) => this.isRendered(el));
+  private renderSelection(ctx: CanvasRenderingContext2D, viewportBox: BoundingBox, candidates: readonly AnchorElement[]): void {
+    if (!this.selectedElements.length) return;
+    // When every drawing moves together, the group bounds only translate.
+    const groupBounds = this.selectedElements.length === this.elements.length ? this.drawingIndex?.allBounds : null;
+    const visible = groupBounds ? this.selectedElements : this.selectedElements.filter((el) => this.isRendered(el));
     if (visible.length === 0) return;
     if (visible.length === 1) {
       this.renderSingleSelectionOutline(ctx, visible[0]);
       return;
     }
 
-    for (const el of visible) {
+    for (const el of groupBounds ? candidates : visible) {
       if (intersectsBoundingBox(this.getElementEffectiveBBox(el).bbox, viewportBox)) this.renderIndividualItemOutline(ctx, el);
     }
 
-    const union = this.unionBBox(visible);
+    const union = groupBounds ?? this.unionBBox(visible);
     if (!union) return;
+    const { x, y } = groupBounds ? this.dragOffset : { x: 0, y: 0 };
     const pad = 8;
     const unionBBox: BoundingBox = {
-      minX: union.minX - pad,
-      minY: union.minY - pad,
-      maxX: union.maxX + pad,
-      maxY: union.maxY + pad,
+      minX: union.minX + x - pad,
+      minY: union.minY + y - pad,
+      maxX: union.maxX + x + pad,
+      maxY: union.maxY + y + pad,
     };
 
     ctx.save();
@@ -1641,6 +1692,7 @@ export class CanvasEngine {
 
     this.anchorManager.destroy();
     this.textMetricsCache.clear();
+    this.drawingIndex = null;
     this.elements = [];
     this.selectedElements = [];
     this.callbacks = {};

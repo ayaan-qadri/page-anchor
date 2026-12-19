@@ -98,6 +98,29 @@ describe('Geometry Engine: Render Helpers and Missing Hit-Test Branches', () => 
       expect(ctx.fill).toHaveBeenCalledTimes(1);
     });
 
+    it('reuses a committed canvas path and traces a new path after translation', () => {
+      const ctx = createMockCtx();
+      class TestPath {
+        moveTo = vi.fn();
+        quadraticCurveTo = vi.fn();
+        closePath = vi.fn();
+      }
+      vi.stubGlobal('Path2D', TestPath);
+      try {
+        const outline = getFreehandOutline(points);
+        renderFreehandStroke(ctx, points, {}, outline);
+        renderFreehandStroke(ctx, points, {}, outline);
+        renderFreehandStroke(ctx, points, {}, translateFreehandOutline(outline, 10, 20));
+        const [[first], [second], [moved]] = vi.mocked(ctx.fill).mock.calls;
+        if (!(first instanceof TestPath)) throw new Error('Expected a cached path');
+        expect(second).toBe(first);
+        expect(moved).not.toBe(first);
+        expect(first.quadraticCurveTo).toHaveBeenCalledTimes(outline.length);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
     it('produces a deterministic outline and translates it exactly', () => {
       const a = getFreehandOutline(points, { size: 4 });
       const b = getFreehandOutline(points, { size: 4 });

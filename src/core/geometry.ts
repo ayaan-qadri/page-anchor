@@ -259,18 +259,25 @@ export function translateFreehandOutline(outline: FreehandOutline, dx: number, d
   return outline.map(([x, y]) => [x + dx, y + dy]);
 }
 
-export function fillFreehandOutline(ctx: CanvasRenderingContext2D, outline: FreehandOutline): void {
-  if (outline.length === 0) return;
-  ctx.beginPath();
-  ctx.moveTo(outline[0][0], outline[0][1]);
+function traceOutline(path: CanvasPath, outline: FreehandOutline): void {
+  path.moveTo(outline[0][0], outline[0][1]);
   for (let i = 0; i < outline.length; i++) {
     const [x0, y0] = outline[i];
     const [x1, y1] = outline[(i + 1) % outline.length];
-    ctx.quadraticCurveTo(x0, y0, (x0 + x1) / 2, (y0 + y1) / 2);
+    path.quadraticCurveTo(x0, y0, (x0 + x1) / 2, (y0 + y1) / 2);
   }
-  ctx.closePath();
+  path.closePath();
+}
+
+export function fillFreehandOutline(ctx: CanvasRenderingContext2D, outline: FreehandOutline): void {
+  if (!outline.length) return;
+  ctx.beginPath();
+  traceOutline(ctx, outline);
   ctx.fill();
 }
+
+// Committed outlines are immutable. The same path works across scroll, zoom and export transforms.
+const paths = new WeakMap<FreehandOutline, Path2D>();
 
 /** A precomputed `outline` skips the perfect-freehand pass. */
 export function renderFreehandStroke(
@@ -290,7 +297,18 @@ export function renderFreehandStroke(
     return;
   }
 
-  fillFreehandOutline(ctx, outline ?? getFreehandOutline(points, { ...options, size }));
+  if (outline && typeof Path2D !== 'undefined') {
+    if (!outline.length) return;
+    let path = paths.get(outline);
+    if (!path) {
+      path = new Path2D();
+      traceOutline(path, outline);
+      paths.set(outline, path);
+    }
+    ctx.fill(path);
+  } else {
+    fillFreehandOutline(ctx, outline ?? getFreehandOutline(points, { ...options, size }));
+  }
 }
 
 export function renderArrowHead(

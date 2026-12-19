@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { intensityToOpacity, straightenHighlight } from '../src/core/highlighter';
+import { describe, expect, it, vi } from 'vitest';
+import { blendForBox, intensityToOpacity, straightenHighlight } from '../src/core/highlighter';
 import type { Point } from '../src/types/engine.types';
 
 function wobble(from: Point, to: Point, amplitude: number, steps = 40): Point[] {
@@ -17,6 +17,38 @@ describe('intensityToOpacity', () => {
     expect(intensityToOpacity(-10)).toBe(0.2);
     expect(intensityToOpacity(400)).toBe(1);
     expect(intensityToOpacity(Number.NaN)).toBe(0.6);
+  });
+});
+
+describe('blendForBox', () => {
+  it('stops when the majority is certain, keeping ties and offscreen boxes distinct', () => {
+    const dark = document.createElement('div');
+    dark.style.backgroundColor = 'rgb(0, 0, 0)';
+    document.body.append(dark);
+    const original = document.elementsFromPoint;
+    const sample = vi.fn<Document['elementsFromPoint']>();
+    document.elementsFromPoint = sample;
+    const box = { minX: 0, minY: 0, maxX: 100, maxY: 100 };
+    try {
+      sample.mockReturnValue([dark]);
+      expect(blendForBox(box, () => false)).toBe('screen');
+      expect(sample).toHaveBeenCalledTimes(8);
+
+      // Seven dark samples can still be outvoted by eight light ones.
+      sample.mockClear();
+      let votes = 0;
+      sample.mockImplementation(() => (++votes <= 7 ? [dark] : []));
+      expect(blendForBox(box, () => false)).toBe('multiply');
+      expect(sample).toHaveBeenCalledTimes(15);
+
+      // Two rows on screen, with five votes each.
+      sample.mockImplementation((_x, y) => (y < 10 ? [dark] : []));
+      expect(blendForBox({ ...box, minY: -100 }, () => false)).toBe('multiply');
+      expect(blendForBox({ ...box, minY: -200, maxY: -100 }, () => false)).toBeNull();
+    } finally {
+      document.elementsFromPoint = original;
+      dark.remove();
+    }
   });
 });
 

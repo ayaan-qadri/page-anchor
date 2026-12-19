@@ -220,6 +220,94 @@ describe('Render cost: stroke outline cache and preview throttling', () => {
     getStrokeSpy.mockClear();
   });
 
+  function rect(id: number, y: number): ShapeElement {
+    return {
+      id: String(id), type: 'rect', strokeColor: '#000', strokeWidth: 2, opacity: 1, createdAt: id,
+      startX: 20, endX: 60, startY: y, endY: y + 30,
+      bbox: { minX: 15, maxX: 65, minY: y - 5, maxY: y + 35 },
+    };
+  }
+
+  it('limits scroll and pointer work to nearby drawings while preserving stacking order across bands', () => {
+    withRenderingContext();
+    const container = document.createElement('div');
+    const engine = new CanvasEngine(container);
+    engine.setDomAnchoringEnabled(false);
+    engine.setActiveMode(true);
+    const canvas = container.querySelector('.page-anchor-active-canvas') as HTMLCanvasElement;
+    const down = (x: number) => canvas.dispatchEvent(new PointerEvent('pointerdown', { clientX: x, clientY: 256, pointerId: 1 }));
+    const up = () => window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1 }));
+    try {
+      const top = rect(5001, 240);
+      engine.setElements([rect(0, 240), ...Array.from({ length: 5000 }, (_, i) => rect(i + 1, 2000 + i * 100))]);
+      engine.addElement(top);
+      const measure = vi.spyOn(engine, 'getElementEffectiveBBox');
+      engine.renderBase();
+      expect(measure.mock.calls.map(([el]) => el.id)).toEqual(['0', top.id]);
+      measure.mockClear();
+      engine.setTool('eraser');
+      engine.setTool('select');
+      expect(measure).not.toHaveBeenCalled();
+      down(40);
+      up();
+      expect(engine.getSelectedElements()).toEqual([top]);
+      engine.setTool('eraser');
+      expect(engine.getSelectedElements()).toEqual([]);
+      measure.mockClear();
+      down(500);
+      up();
+      expect(measure.mock.calls.length).toBeLessThan(10);
+      down(40);
+      up();
+      expect(engine.getElements()).toHaveLength(5000);
+      engine.moveAll(0, -1760);
+      down(40);
+      up();
+      expect(engine.getElements()[0].id).toBe('2');
+    } finally {
+      engine.destroy();
+    }
+  });
+
+  it('keeps fixed anchors live and reindexes other drawings when a pane moves', () => {
+    withRenderingContext();
+    const host = document.createElement('div');
+    const target = document.createElement('div');
+    target.id = 'moving-target';
+    const fixed = document.createElement('div');
+    fixed.id = 'fixed-target';
+    fixed.style.position = 'fixed';
+    document.body.append(host, target, fixed);
+    let top = 3000;
+    target.getBoundingClientRect = () => new DOMRect(0, top, 100, 50);
+    fixed.getBoundingClientRect = () => new DOMRect(0, 0, 100, 50);
+    const engine = new CanvasEngine(host);
+    try {
+      const anchored = (id: number, selector: string, y: number) => ({
+        ...rect(id, y), anchor: { selector, initialRect: { left: 0, top: y, width: 100, height: 50 } },
+      });
+      engine.setElements([
+        ...Array.from({ length: 500 }, (_, i) => rect(i, 10000 + i * 100)),
+        anchored(501, '#moving-target', 3000), anchored(502, '#fixed-target', 0),
+      ]);
+      const measure = vi.spyOn(engine, 'getElementEffectiveBBox');
+      vi.spyOn(window, 'scrollY', 'get').mockReturnValue(1500);
+      engine.renderBase();
+      expect(measure.mock.calls.map(([el]) => el.id)).toEqual(['502']);
+      expect(measure.mock.results[0].value.deltaY).toBe(1500);
+      top = 10;
+      target.dispatchEvent(new Event('scroll'));
+      measure.mockClear();
+      engine.renderBase();
+      expect(measure.mock.calls.map(([el]) => el.id)).toEqual(['501', '502']);
+    } finally {
+      engine.destroy();
+      host.remove();
+      target.remove();
+      fixed.remove();
+    }
+  });
+
   it('re-rendering (e.g. on scroll) reuses cached outlines instead of re-running getStroke', () => {
     withRenderingContext();
     const container = document.createElement('div');
@@ -291,6 +379,20 @@ describe('Render cost: stroke outline cache and preview throttling', () => {
 
     frames.shift()!(0);
     expect(getStrokeSpy).toHaveBeenCalledTimes(1);
+
+    // A duplicate move doesn't change the outline. Lift can reuse the last frame.
+    window.dispatchEvent(new PointerEvent('pointermove', { clientX: 170, clientY: 10, pointerId: 1 }));
+    expect(frames).toHaveLength(0);
+    window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1 }));
+    expect(getStrokeSpy).toHaveBeenCalledTimes(1);
+
+    // A new point after a preview must make it into the final outline.
+    canvas.dispatchEvent(new PointerEvent('pointerdown', { clientX: 20, clientY: 20, pointerId: 1 }));
+    window.dispatchEvent(new PointerEvent('pointermove', { clientX: 30, clientY: 30, pointerId: 1 }));
+    frames.shift()!(0);
+    window.dispatchEvent(new PointerEvent('pointermove', { clientX: 40, clientY: 40, pointerId: 1 }));
+    window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1 }));
+    expect(getStrokeSpy.mock.calls.at(-1)?.[0]).toHaveLength(3);
 
     engine.destroy();
     container.remove();

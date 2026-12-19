@@ -1157,6 +1157,17 @@ export class DOMAnchorManager {
     this.scrollY = window.scrollY;
   }
 
+  /** Disconnected targets may be re-resolved before the throttled layout notification. */
+  public get hasPendingMutations(): boolean {
+    return this.domChanged;
+  }
+
+  /** Only resolved, document-relative targets can be culled by their last known position. */
+  public hasStablePosition(anchor: DOMAnchor): boolean {
+    const entry = this.cache.get(this.keyOf(anchor));
+    return !!entry && !entry.scrollSensitive && entry.resolved.status === 'found';
+  }
+
   private keyOf(anchor: DOMAnchor): string {
     let key = this.keyByAnchor.get(anchor);
     if (key === undefined) {

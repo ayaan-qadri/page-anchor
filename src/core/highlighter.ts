@@ -148,6 +148,9 @@ export function blendAt(x: number, y: number, isOwn: (el: Element) => boolean): 
   return pageBlend();
 }
 
+const SAMPLE_X = [0.1, 0.3, 0.5, 0.7, 0.9];
+const SAMPLE_Y = [0.2, 0.5, 0.8];
+
 /**
  * The blend for a highlight covering a viewport box, by majority over a grid of points, so text or a thin rule under it
  * does not decide for the whole highlight. Null when the box is entirely off screen.
@@ -155,13 +158,17 @@ export function blendAt(x: number, y: number, isOwn: (el: Element) => boolean): 
 export function blendForBox(box: { minX: number; minY: number; maxX: number; maxY: number }, isOwn: (el: Element) => boolean): HighlightBlend | null {
   let screen = 0;
   let multiply = 0;
-  for (const fy of [0.2, 0.5, 0.8]) {
-    for (const fx of [0.1, 0.3, 0.5, 0.7, 0.9]) {
+  let remaining = SAMPLE_X.length * SAMPLE_Y.length;
+  for (const fy of SAMPLE_Y) {
+    for (const fx of SAMPLE_X) {
       const blend = blendAt(box.minX + (box.maxX - box.minX) * fx, box.minY + (box.maxY - box.minY) * fy, isOwn);
       if (blend === 'screen') screen++;
       else if (blend === 'multiply') multiply++;
+      // Stop expensive DOM hit tests once even unanimous remaining votes cannot change the blend.
+      remaining--;
+      if (screen > multiply + remaining) return 'screen';
+      if (multiply && multiply >= screen + remaining) return 'multiply';
     }
   }
-  if (screen + multiply === 0) return null;
-  return screen > multiply ? 'screen' : 'multiply';
+  return null;
 }
