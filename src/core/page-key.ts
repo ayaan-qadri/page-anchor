@@ -56,6 +56,7 @@ export const STORAGE_NAMESPACE = 'page_anchor_';
 export const INDEX_KEY = `${STORAGE_NAMESPACE}index`;
 export const SETTINGS_STORAGE_KEY = `${STORAGE_NAMESPACE}settings`;
 export const DATA_KEY_PREFIX = `${STORAGE_NAMESPACE}data:`;
+export const CLEARED_KEY_PREFIX = `${STORAGE_NAMESPACE}cleared:`;
 
 export function getStorageKey(normalizedUrl: string): string {
   return `${DATA_KEY_PREFIX}${normalizedUrl}`;

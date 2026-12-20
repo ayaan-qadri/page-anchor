@@ -9,6 +9,7 @@ import { computeBoundingBox, isShapeType } from './geometry';
 import { getExtensionApi } from './inject';
 import { MAX_DELETED_IDS, mergeDeletedIds, mergePageElements, sameElements } from './merge';
 import {
+  CLEARED_KEY_PREFIX,
   DATA_KEY_PREFIX,
   INDEX_KEY,
   SETTINGS_STORAGE_KEY,
@@ -263,9 +264,14 @@ export async function savePageData(
 
     if (next.length === 0) {
       if (!existingData) return { data: null, mergedRemote, wrote: false };
-      await removePage(normalized);
+      await removePage(normalized, existingData, deletedIds);
       return { data: null, mergedRemote, wrote: true };
     }
+
+    // A page saved anew carries what its removal deleted, so a tab that missed the removal drops those drawings instead of restoring them.
+    const cleared = existingData ? undefined : await readCleared(normalized);
+    const kept = new Set(next.map((el) => el.id));
+    const recordedIds = cleared ? [...new Set([...cleared.filter((id) => !kept.has(id)), ...deletedIds])].slice(-MAX_DELETED_IDS) : deletedIds;
 
     const data: PageAnchorData = {
       url: rawUrl,
@@ -275,12 +281,13 @@ export async function savePageData(
       updatedAt: Math.max(Date.now(), (existingData?.updatedAt ?? 0) + 1),
       elements: next,
       domAnchoringEnabled: anchoring,
-      ...(deletedIds.length > 0 ? { deletedIds } : {}),
+      ...(recordedIds.length > 0 ? { deletedIds: recordedIds } : {}),
       revision: newRevision(),
       parentRevision: remoteRevision,
     };
 
     await storageSet({ [key]: data });
+    if (cleared) await storageRemove(clearedKey(normalized));
     await updateIndex((index) => {
       index[normalized] = summarize(data);
     });
@@ -372,11 +379,26 @@ export async function clearPageData(rawUrl: string, knownNormalizedUrl?: string)
       const settings = await readSettings();
       normalized = normalizeUrl(rawUrl, settings.urlMatchMode);
     }
-    await removePage(normalized);
+    const key = getStorageKey(normalized);
+    const removed = (await storageGet(key))[key];
+    await removePage(normalized, isPageData(removed) ? removed : undefined);
   });
 }
 
-async function removePage(normalizedUrl: string): Promise<void> {
+function clearedKey(normalizedUrl: string): string {
+  return `${CLEARED_KEY_PREFIX}${normalizedUrl}`;
+}
+
+async function readCleared(normalizedUrl: string): Promise<string[] | undefined> {
+  const key = clearedKey(normalizedUrl);
+  const ids = ((await storageGet(key))[key] as { deletedIds?: unknown } | undefined)?.deletedIds;
+  return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : undefined;
+}
+
+/** Removing a page also removes its record of deletions, so what it held is kept apart for whoever saves the page next. */
+async function removePage(normalizedUrl: string, removed: PageAnchorData | undefined, deletedIds: readonly string[] = []): Promise<void> {
+  const ids = new Set([...(removed?.deletedIds ?? []), ...deletedIds, ...(removed?.elements ?? []).map((el) => el.id)]);
+  if (ids.size > 0) await storageSet({ [clearedKey(normalizedUrl)]: { deletedIds: [...ids].slice(-MAX_DELETED_IDS) } });
   await storageRemove(getStorageKey(normalizedUrl));
   await updateIndex((index) => {
     delete index[normalizedUrl];
