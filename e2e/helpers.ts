@@ -87,12 +87,6 @@ export async function writeStorage(context: BrowserContext, data: Record<string,
   }, data);
 }
 
-export async function clearStorage(context: BrowserContext): Promise<void> {
-  const worker = await getServiceWorker(context);
-  if (!worker) throw new Error('extension service worker not found');
-  await worker.evaluate(() => chrome.storage.local.clear());
-}
-
 /** Element count stored for the page whose data key contains `urlFragment`. */
 export async function storedElementCount(context: BrowserContext, urlFragment: string): Promise<number> {
   const all = await readStorage(context);

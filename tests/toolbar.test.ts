@@ -914,7 +914,6 @@ describe('FloatingToolbar: Dragging, Tool Switching, History & UI Controls', () 
       fontSizeSlider.dispatchEvent(new Event('change', { bubbles: true }));
 
       expect(settingsOf(toolbar).defaultFontSize).toBe(24);
-      expect(engineState(engine).fontSize).toBe(24);
 
       const swatches = container.querySelectorAll<HTMLButtonElement>('.pa-color-swatch');
       swatches[2].click();

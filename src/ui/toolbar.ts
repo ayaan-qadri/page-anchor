@@ -1191,7 +1191,7 @@ export class FloatingToolbar {
       } else if (isIntensity) {
         this.engine.setHighlighterIntensity(val);
         this.paintHighlightSample({ intensity: val });
-      } else this.engine.setFontSize(val);
+      }
       if (commit) {
         const patch: Partial<ExtensionSettings> = {};
         patch[setting] = val;
@@ -1302,7 +1302,6 @@ export class FloatingToolbar {
     this.engine.setHighlighterColor(this.settings.defaultHighlighterColor);
     this.engine.setHighlighterWidth(this.settings.defaultHighlighterWidth);
     this.engine.setHighlighterIntensity(this.settings.defaultHighlighterIntensity);
-    this.engine.setFontSize(this.settings.defaultFontSize);
   }
 
   /** Applies a change made from the toolbar to the engine, the host, and storage. */

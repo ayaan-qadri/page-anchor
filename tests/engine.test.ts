@@ -70,7 +70,6 @@ describe('CanvasEngine: Drawing, Tooling, Shapes, Eraser, & Pointer Engine', () 
       engine.setStrokeWidth(8);
       engine.setHighlighterColor('#f59e0b');
       engine.setHighlighterWidth(32);
-      engine.setFontSize(24);
 
       expect(engine.getAnnotationsVisible()).toBe(true);
       engine.setAnnotationsVisible(false);

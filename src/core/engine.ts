@@ -166,7 +166,6 @@ export class CanvasEngine {
   private isDestroyed = false;
   private layerPainted: Record<HighlightBlend, boolean> = { multiply: false, screen: false };
   private activeLayerPainted = false;
-  private fontSize = 18;
   private isActiveMode = false;
   private strokeSimplification = true;
 
@@ -190,7 +189,6 @@ export class CanvasEngine {
    * Eraser state. A sweep is a single user action, so its removals are
    * coalesced into one history entry instead of one per pointer event.
    */
-  private isErasingGesture = false;
   private eraseChangedPending = false;
 
   private scrollRafId: number | null = null;
@@ -448,10 +446,6 @@ export class CanvasEngine {
     this.highlighterOpacity = intensityToOpacity(percent);
   }
 
-  public setFontSize(size: number): void {
-    this.fontSize = size;
-  }
-
   /**
    * Toggles RDP point decimation for committed freehand strokes. Disabling
    * keeps raw pointer points, trading memory/storage for full stroke fidelity.
@@ -689,7 +683,6 @@ export class CanvasEngine {
       this.commitErase();
     }
     this.hasMovedElements = false;
-    this.isErasingGesture = false;
     this.eraseChangedPending = false;
 
     if (this.pointerId !== null && this.activeCanvas.hasPointerCapture?.(this.pointerId)) {
@@ -750,7 +743,6 @@ export class CanvasEngine {
     }
 
     if (tool === 'eraser') {
-      this.isErasingGesture = true;
       this.eraseChangedPending = false;
       this.eraseAtPoints([docPt]);
       return;
@@ -1096,7 +1088,6 @@ export class CanvasEngine {
    * costs one undo step instead of one per pointer event.
    */
   private commitErase(): void {
-    this.isErasingGesture = false;
     if (!this.eraseChangedPending) return;
     this.eraseChangedPending = false;
     this.emitChange();
