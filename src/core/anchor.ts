@@ -857,6 +857,8 @@ interface Scored {
   score: number;
   /** Same text and same neighbours: nothing else on the page can be a better match. */
   exact: boolean;
+  /** Same text, whatever the neighbours. */
+  sameText: boolean;
 }
 
 /** Ranks a candidate by text, neighbouring text, attributes, selector hits and size. Returns null for elements too different to be the anchored one. */
@@ -894,7 +896,7 @@ function scoreCandidate(anchor: DOMAnchor, el: Element, hits: { primary: Element
   const scroll = scrollOffset();
   const distance = Math.hypot(rect.left + scroll.x - initial.left, rect.top + scroll.y - initial.top);
   score += 0.5 / (1 + distance / 400);
-  return { element: el, score, exact: textSim === 1 && (knownContext === null || knownContext >= 0.95) && (total === 0 || matched === total) };
+  return { element: el, score, sameText: hasQuote && (text === anchor.textQuote!.exact || (anchor.textQuote!.exact.length >= 80 && text.startsWith(anchor.textQuote!.exact))), exact: textSim === 1 && (knownContext === null || knownContext >= 0.95) && (total === 0 || matched === total) };
 }
 
 /** Finds the anchored element: the remembered element, then a verified selector hit, then (when allowed) a scored search of the page. */
@@ -940,11 +942,12 @@ function locateElement(anchor: DOMAnchor, options: ResolveOptions): Element | nu
     return null;
   }
 
+  // An element that still has the anchored text outranks any edited look-alike, however familiar the look-alike's new neighbours are.
+  const scoredAll = [...candidates].map((el) => scoreCandidate(anchor, el, { primary, fallbacks })).filter((s): s is Scored => s !== null);
+  const pool = scoredAll.some((s) => s.sameText) ? scoredAll.filter((s) => s.sameText) : scoredAll;
   let best: Scored | null = null;
   let runnerUp = -Infinity;
-  for (const el of candidates) {
-    const scored = scoreCandidate(anchor, el, { primary, fallbacks });
-    if (!scored) continue;
+  for (const scored of pool) {
     if (!best || scored.score > best.score) {
       if (best) runnerUp = best.score;
       best = scored;
