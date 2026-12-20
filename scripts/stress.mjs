@@ -405,7 +405,7 @@ async function scenarioUndoRedoStorm() {
   });
   const afterUndo = await badge(page);
   const storedUndo = await storedCount(url);
-  for (let i = 0; i < 80; i++) await page.keyboard.press('Control+y');
+  for (let i = 0; i < 80; i++) await page.keyboard.press('Control+Shift+z');
   await page.waitForTimeout(600);
   const afterRedo = await badge(page);
   const storedRedo = await storedCount(url);

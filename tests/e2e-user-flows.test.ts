@@ -179,7 +179,7 @@ describe('End-to-End User Flow: Real User Drawing, Selection, Anchoring, & Navig
     expect(Number(badge.textContent)).toBe(countBeforeErase);
 
     window.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'y', ctrlKey: true, bubbles: true })
+      new KeyboardEvent('keydown', { key: 'Z', ctrlKey: true, shiftKey: true, bubbles: true })
     );
     expect(Number(badge.textContent)).toBe(countAfterErase);
 

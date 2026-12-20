@@ -62,7 +62,7 @@ Tool shortcuts only work while the toolbar is open, so typing on the page works 
 | Double arrow | `D` |
 | Text | `T` |
 | Eraser | `E` |
-| Undo / Redo | `Ctrl + Z` / `Ctrl + Y` |
+| Undo / Redo | `Ctrl + Z` / `Ctrl + Shift + Z` |
 | Select all | `Ctrl + A` |
 | Delete selected | `Delete` |
 | Clear the page | `Alt + Shift + X` |

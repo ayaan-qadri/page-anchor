@@ -21,7 +21,7 @@ export const DEFAULT_SHORTCUTS: Record<ShortcutAction, string> = {
   'tool-text': 't',
   'tool-eraser': 'e',
   'action-undo': 'Mod+z',
-  'action-redo': 'Mod+y',
+  'action-redo': 'Mod+Shift+z',
   'action-delete': 'Delete',
   'action-clear': 'Alt+Shift+X',
   'action-select-all': 'Mod+a',
