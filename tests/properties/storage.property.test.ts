@@ -1,11 +1,14 @@
 import * as fc from 'fast-check';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { computeBoundingBox, isPointNearElement } from '../../src/core/geometry';
+import { canonicalizeShortcut } from '../../src/core/shortcuts';
 import {
   DEFAULT_SETTINGS,
+  DEFAULT_SHORTCUTS,
   clearPageData,
   exportAllDataAsJson,
   getAllSavedPagesSummary,
+  rekeySavedPages,
   importDataFromJson,
   isSafeHttpUrl,
   loadPageData,
@@ -221,6 +224,54 @@ describe('settings writes (6b69135)', () => {
   });
 });
 
+describe('changed default shortcuts (4a1042d)', () => {
+  const actions = Object.keys(DEFAULT_SHORTCUTS) as (keyof typeof DEFAULT_SHORTCUTS)[];
+  const combo = fc.constantFrom('Mod+y', 'Mod+Shift+z', 'Mod+Shift+Z', 'Ctrl+y', 'Cmd+Y', 'Alt+q', 'k', 'Mod+z');
+  const rebind = fc.dictionary(fc.constantFrom(...actions), combo, { maxKeys: 4 });
+  const settingsOp = fc.oneof(
+    fc.record({ areAnnotationsVisible: fc.boolean() }),
+    fc.record({ defaultStrokeWidth: fc.integer({ min: 1, max: 20 }) }),
+    fc.record({ scrollHintDismissed: fc.boolean() })
+  );
+  const NEW_REDO = DEFAULT_SHORTCUTS['action-redo'];
+  const usesNewRedo = (shortcuts: Record<string, string>) =>
+    Object.entries(shortcuts).some(([action, key]) => action !== 'action-redo' && key.toLowerCase() === NEW_REDO.toLowerCase());
+
+  it('settings saved with the old redo default load the new one, through any later saves, unless its key is taken', async () => {
+    await fc.assert(
+      fc.asyncProperty(rebind, fc.array(settingsOp, { maxLength: 6, size: 'max' }), async (changed, ops) => {
+        // What every settings save wrote before: all bindings, the old redo default among them.
+        const stored: Record<string, string> = { ...(DEFAULT_SHORTCUTS as Record<string, string>), 'action-redo': 'Mod+y', ...(changed as Record<string, string>) };
+        wipe({ page_anchor_settings: { ...DEFAULT_SETTINGS, shortcuts: stored } });
+        for (const op of ops) await saveSettings(op);
+
+        const canonical = Object.fromEntries(Object.entries(stored).map(([action, key]) => [action, canonicalizeShortcut(key)]));
+        const redo = (await loadSettings()).shortcuts['action-redo'];
+        if (canonical['action-redo'].toLowerCase() === 'mod+y' && !usesNewRedo(canonical)) expect(redo).toBe(NEW_REDO);
+        else expect(redo).toBe(canonical['action-redo']);
+      }),
+      { numRuns: 150 }
+    );
+  });
+
+  it('a binding chosen now, Mod+y for redo included, survives any later saves', async () => {
+    await fc.assert(
+      fc.asyncProperty(rebind, fc.array(settingsOp, { maxLength: 6, size: 'max' }), async (changed, ops) => {
+        wipe();
+        const chosen = { ...(await loadSettings()).shortcuts, ...changed };
+        await saveSettings({ shortcuts: chosen });
+        for (const op of ops) await saveSettings(op);
+
+        const expected = settingsFromStored({ shortcutsSchema: 2, shortcuts: chosen }).shortcuts;
+        expect((await loadSettings()).shortcuts).toEqual(expected);
+        const kept = (storage.store.page_anchor_settings as { shortcuts: Record<string, string> }).shortcuts;
+        for (const [action, key] of Object.entries(kept)) expect(key).not.toBe(DEFAULT_SHORTCUTS[action as keyof typeof DEFAULT_SHORTCUTS]);
+      }),
+      { numRuns: 150 }
+    );
+  });
+});
+
 type PageOp = { kind: 'save'; url: string; elements: AnchorElement[] } | { kind: 'clear'; url: string };
 const pageOp: fc.Arbitrary<PageOp> = fc.oneof(
   { weight: 3, arbitrary: fc.record({ kind: fc.constant('save' as const), url: pageUrl, elements: fc.array(anchorElement(), { maxLength: 3 }) }) },
@@ -242,6 +293,100 @@ function storedIds(): string[] {
     .flatMap((k) => ids((storage.store[k] as { elements: AnchorElement[] }).elements))
     .sort();
 }
+
+describe('records of removed pages (ff129d2)', () => {
+  const CLEARED = 'page_anchor_cleared:';
+  const DAY = 24 * 60 * 60 * 1000;
+  const TTL = 30 * DAY;
+  const mode = fc.constantFrom<UrlMatchMode>('clean', 'exact', 'domain');
+  type Op =
+    | { kind: 'save'; url: string; elements: AnchorElement[] }
+    | { kind: 'clear'; url: string }
+    | { kind: 'wait'; days: number }
+    | { kind: 'mode'; mode: UrlMatchMode }
+    | { kind: 'list' }
+    | { kind: 'update' };
+  const op: fc.Arbitrary<Op> = fc.oneof(
+    { weight: 3, arbitrary: fc.record({ kind: fc.constant('save' as const), url: pageUrl, elements: elementList({ minLength: 1, maxLength: 3 }) }) },
+    { weight: 2, arbitrary: fc.record({ kind: fc.constant('clear' as const), url: pageUrl }) },
+    { weight: 2, arbitrary: fc.record({ kind: fc.constant('wait' as const), days: fc.integer({ min: 1, max: 40 }) }) },
+    { weight: 1, arbitrary: fc.record({ kind: fc.constant('mode' as const), mode }) },
+    { weight: 1, arbitrary: fc.constant({ kind: 'list' as const }) },
+    { weight: 1, arbitrary: fc.constant({ kind: 'update' as const }) }
+  );
+
+  const clearedKeys = () => Object.keys(storage.store).filter((k) => k.startsWith(CLEARED));
+
+  async function run(ops: Op[], start: number): Promise<void> {
+    let now = start;
+    for (const o of ops) {
+      if (o.kind === 'save') await savePageData(o.url, o.elements, 'T');
+      else if (o.kind === 'clear') await clearPageData(o.url);
+      else if (o.kind === 'mode') await saveSettings({ urlMatchMode: o.mode });
+      else if (o.kind === 'list') await getAllSavedPagesSummary();
+      else if (o.kind === 'update') await rekeySavedPages();
+      else vi.setSystemTime((now += o.days * DAY));
+    }
+    // Waits out the sweep the summary queues behind other writes.
+    await saveSettings({});
+  }
+
+  it('after any mix of saves, clears, waits and mode changes, a sweep leaves only recent records, each under its page key, and none in a backup', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      await fc.assert(
+        fc.asyncProperty(fc.array(op, { maxLength: 14, size: 'max' }), fc.integer({ min: 0, max: 40 }), async (ops, finalWait) => {
+          wipe();
+          const start = Date.UTC(2026, 0, 1);
+          vi.setSystemTime(start);
+          await run(ops, start);
+          vi.setSystemTime(Date.now() + finalWait * DAY);
+          await getAllSavedPagesSummary();
+          await saveSettings({});
+
+          const current = (await loadSettings()).urlMatchMode;
+          for (const key of clearedKeys()) {
+            const record = storage.store[key] as { clearedAt: number; url?: string; deletedIds: string[] };
+            expect(Date.now() - record.clearedAt).toBeLessThanOrEqual(TTL);
+            expect(record.deletedIds.length).toBeGreaterThan(0);
+            if (record.url) expect(key).toBe(`${CLEARED}${normalizeUrl(record.url, current)}`);
+          }
+          expect(Object.keys(JSON.parse(await exportAllDataAsJson())).filter((k) => k.startsWith(CLEARED))).toEqual([]);
+        }),
+        { numRuns: 120 }
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a page saved again after a mode change still carries what its removal deleted, until the record expires', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      await fc.assert(
+        fc.asyncProperty(pageUrl, elementList({ minLength: 1, maxLength: 3 }), elementList({ minLength: 1, maxLength: 3 }), mode, mode, fc.integer({ min: 0, max: 60 }), async (url, before, fresh, from, to, days) => {
+          fc.pre(!fresh.some((f) => before.some((b) => b.id === f.id)));
+          wipe({ page_anchor_settings: { ...DEFAULT_SETTINGS, urlMatchMode: from } });
+          vi.setSystemTime(Date.UTC(2026, 0, 1));
+          await savePageData(url, before, 'T');
+          await clearPageData(url);
+          await saveSettings({ urlMatchMode: to });
+          vi.setSystemTime(Date.UTC(2026, 0, 1) + days * DAY);
+
+          await savePageData(url, fresh, 'T');
+
+          const saved = (await loadPageData(url))!;
+          const carried = new Set(saved.deletedIds ?? []);
+          for (const el of before) expect(carried.has(el.id)).toBe(days * DAY <= TTL);
+          expect(clearedKeys().filter((k) => k === `${CLEARED}${normalizeUrl(url, to)}`)).toEqual([]);
+        }),
+        { numRuns: 120 }
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe('page index and keys (7080d10, ec4a45d)', () => {
   it('the index lists exactly the stored pages after any mix of saves and clears run at once', async () => {
@@ -279,6 +424,38 @@ describe('page index and keys (7080d10, ec4a45d)', () => {
           expect(key).toBe(`${DATA}${normalizeUrl(page.url, to)}`);
         }
       }),
+      { numRuns: 120 }
+    );
+  });
+
+  it('pages stored under each other\'s keys all survive re-keying, each under its own key', async () => {
+    await fc.assert(
+      fc.asyncProperty(
+        mode,
+        fc.uniqueArray(fc.tuple(pageUrl, elementList({ minLength: 1, maxLength: 3 })), { minLength: 2, maxLength: 6, selector: ([url]) => url }),
+        fc.nat(),
+        async (m, entries, seed) => {
+          const pages = entries.filter(([url], i) => entries.findIndex(([other]) => normalizeUrl(other, m) === normalizeUrl(url, m)) === i);
+          fc.pre(pages.length >= 2);
+          const targets = pages.map(([url]) => normalizeUrl(url, m));
+          // Each page sits under another page's key, as after a keying rule changed in an update.
+          const shift = 1 + (seed % (pages.length - 1));
+          const initial: Record<string, unknown> = { page_anchor_settings: { ...DEFAULT_SETTINGS, urlMatchMode: m } };
+          pages.forEach(([url, elements], i) => {
+            const key = targets[(i + shift) % pages.length];
+            initial[`${DATA}${key}`] = { url, normalizedUrl: key, pageTitle: 'T', updatedAt: i + 1, elements };
+          });
+          wipe(initial);
+          const before = storedIds();
+
+          await rekeySavedPages();
+
+          expect(storedIds()).toEqual(before);
+          expect(dataKeys()).toEqual(targets.map((t) => `${DATA}${t}`).sort());
+          expect(indexKeys()).toEqual(dataKeys());
+          for (const key of dataKeys()) expect(key).toBe(`${DATA}${normalizeUrl((storage.store[key] as { url: string }).url, m)}`);
+        }
+      ),
       { numRuns: 120 }
     );
   });

@@ -83,7 +83,7 @@ export function installFakeStorage(initial: Record<string, unknown> = {}) {
     runtime: { lastError: null, sendMessage: () => Promise.resolve() },
     storage: {
       local: {
-        get: async (key: string | null) => structuredClone(typeof key === 'string' ? { [key]: store[key] } : { ...store }),
+        get: async (key: string | string[] | null) => structuredClone(typeof key === 'string' ? { [key]: store[key] } : Array.isArray(key) ? Object.fromEntries(key.filter((k) => k in store).map((k) => [k, store[k]])) : { ...store }),
         set: async (items: Record<string, unknown>) => {
           if (failNext.set > 0) {
             failNext.set--;

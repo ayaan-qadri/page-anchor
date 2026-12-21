@@ -257,12 +257,12 @@ describe('Storage Engine: Persistence with Mocked Chrome Storage', () => {
 
     it('collapses legacy Ctrl/Cmd modifier tokens onto the neutral Mod', async () => {
       mockStore['page_anchor_settings'] = {
-        shortcuts: { 'action-undo': 'Ctrl+z', 'action-redo': 'Cmd+y', 'tool-pen': 'p' },
+        shortcuts: { 'action-undo': 'Ctrl+z', 'action-select-all': 'Cmd+a', 'tool-pen': 'p' },
       };
 
       const settings = await loadSettings();
       expect(settings.shortcuts['action-undo']).toBe('Mod+z');
-      expect(settings.shortcuts['action-redo']).toBe('Mod+y');
+      expect(settings.shortcuts['action-select-all']).toBe('Mod+a');
       expect(settings.shortcuts['tool-pen']).toBe('p');
     });
 

@@ -44,6 +44,10 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
 };
 
 const SETTINGS_KEY = SETTINGS_STORAGE_KEY;
+/** Settings saved without this marker stored every binding, defaults included, so an old default looks like a choice. */
+const SHORTCUTS_SCHEMA = 2;
+/** Redo's default before it moved to Mod+Shift+z. */
+const OLD_REDO_DEFAULT = 'mod+y';
 
 /**
  * True only for absolute `http:`/`https:` URLs. Stored URLs can originate from
@@ -66,7 +70,7 @@ function getStorageArea() {
 }
 
 /** Rejects on failure so callers never mistake a failed read for "nothing stored". */
-async function storageGet(key: string | null): Promise<StoredItems> {
+async function storageGet(key: string | string[] | null): Promise<StoredItems> {
   const area = getStorageArea();
   if (!area) return {};
   const result: StoredItems | undefined = await area.get(key);
@@ -148,6 +152,20 @@ function canonicalizeShortcuts(shortcuts: StoredItems): Record<string, string> {
   return out;
 }
 
+/** Puts back a default that moved, when the stored value is the one it moved from and the new key is still free. */
+function restoreMovedDefaults(shortcuts: Record<string, string>): void {
+  const redo = DEFAULT_SHORTCUTS['action-redo'];
+  if (shortcuts['action-redo']?.toLowerCase() !== OLD_REDO_DEFAULT) return;
+  const taken = Object.entries(shortcuts).some(([action, key]) => action !== 'action-redo' && key.toLowerCase() === redo.toLowerCase());
+  if (!taken) shortcuts['action-redo'] = redo;
+}
+
+/** Only the bindings the user changed, so a later change to a default reaches everyone who kept it. */
+function shortcutOverrides(shortcuts: Record<string, string>): Record<string, string> {
+  const defaults: Record<string, string> = DEFAULT_SHORTCUTS;
+  return Object.fromEntries(Object.entries(shortcuts).filter(([action, key]) => key !== defaults[action]));
+}
+
 export function settingsFromStored(stored: unknown): ExtensionSettings {
   if (!isPlainObject(stored)) {
     return {
@@ -156,15 +174,17 @@ export function settingsFromStored(stored: unknown): ExtensionSettings {
     };
   }
 
-  const migrated = migrateSettings(stored);
+  const { shortcutsSchema, ...migrated } = migrateSettings(stored);
   const storedShortcuts = isPlainObject(migrated.shortcuts) ? migrated.shortcuts : {};
+  const shortcuts = canonicalizeShortcuts({
+    ...DEFAULT_SETTINGS.shortcuts,
+    ...storedShortcuts,
+  });
+  if (shortcutsSchema !== SHORTCUTS_SCHEMA) restoreMovedDefaults(shortcuts);
   return {
     ...DEFAULT_SETTINGS,
     ...migrated,
-    shortcuts: canonicalizeShortcuts({
-      ...DEFAULT_SETTINGS.shortcuts,
-      ...storedShortcuts,
-    }),
+    shortcuts,
   } as ExtensionSettings;
 }
 
@@ -189,7 +209,7 @@ export async function saveSettings(settings: Partial<ExtensionSettings>): Promis
       await rekeyPages(settings.urlMatchMode);
     }
     const merged = { ...current, ...settings };
-    await storageSet({ [SETTINGS_KEY]: merged });
+    await storageSet({ [SETTINGS_KEY]: { ...merged, shortcuts: shortcutOverrides(merged.shortcuts), shortcutsSchema: SHORTCUTS_SCHEMA } });
   });
 }
 
@@ -271,7 +291,7 @@ export async function savePageData(
     // A page saved anew carries what its removal deleted, so a tab that missed the removal drops those drawings instead of restoring them.
     const cleared = existingData ? undefined : await readCleared(normalized);
     const kept = new Set(next.map((el) => el.id));
-    const recordedIds = cleared ? [...new Set([...cleared.filter((id) => !kept.has(id)), ...deletedIds])].slice(-MAX_DELETED_IDS) : deletedIds;
+    const recordedIds = cleared?.ids ? [...new Set([...cleared.ids.filter((id) => !kept.has(id)), ...deletedIds])].slice(-MAX_DELETED_IDS) : deletedIds;
 
     const data: PageAnchorData = {
       url: rawUrl,
@@ -287,7 +307,7 @@ export async function savePageData(
     };
 
     await storageSet({ [key]: data });
-    if (cleared) await storageRemove(clearedKey(normalized));
+    if (cleared?.present) await storageRemove(clearedKey(normalized));
     await updateIndex((index) => {
       index[normalized] = summarize(data);
     });
@@ -385,20 +405,48 @@ export async function clearPageData(rawUrl: string, knownNormalizedUrl?: string)
   });
 }
 
+/** A tab left open across a removal has long since synced by then; after it the record only takes up space. */
+const CLEARED_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+interface ClearedRecord {
+  deletedIds: string[];
+  clearedAt: number;
+  /** The page's address, so the record can follow it when the URL match mode changes. */
+  url?: string;
+}
+
 function clearedKey(normalizedUrl: string): string {
   return `${CLEARED_KEY_PREFIX}${normalizedUrl}`;
 }
 
-async function readCleared(normalizedUrl: string): Promise<string[] | undefined> {
+/** The record if it is well formed and recent enough to still matter. */
+function liveCleared(value: unknown, now = Date.now()): ClearedRecord | undefined {
+  if (!isPlainObject(value) || !Array.isArray(value.deletedIds) || !isFiniteNumber(value.clearedAt)) return undefined;
+  if (now - value.clearedAt > CLEARED_TTL_MS) return undefined;
+  return {
+    deletedIds: value.deletedIds.filter((id): id is string => typeof id === 'string'),
+    clearedAt: value.clearedAt,
+    ...(typeof value.url === 'string' && isSafeHttpUrl(value.url) ? { url: value.url } : {}),
+  };
+}
+
+async function readCleared(normalizedUrl: string): Promise<{ present: boolean; ids?: string[] }> {
   const key = clearedKey(normalizedUrl);
-  const ids = ((await storageGet(key))[key] as { deletedIds?: unknown } | undefined)?.deletedIds;
-  return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : undefined;
+  const value = (await storageGet(key))[key];
+  return { present: value !== undefined, ids: liveCleared(value)?.deletedIds };
 }
 
 /** Removing a page also removes its record of deletions, so what it held is kept apart for whoever saves the page next. */
 async function removePage(normalizedUrl: string, removed: PageAnchorData | undefined, deletedIds: readonly string[] = []): Promise<void> {
   const ids = new Set([...(removed?.deletedIds ?? []), ...deletedIds, ...(removed?.elements ?? []).map((el) => el.id)]);
-  if (ids.size > 0) await storageSet({ [clearedKey(normalizedUrl)]: { deletedIds: [...ids].slice(-MAX_DELETED_IDS) } });
+  if (ids.size > 0) {
+    const record: ClearedRecord = {
+      deletedIds: [...ids].slice(-MAX_DELETED_IDS),
+      clearedAt: Date.now(),
+      ...(removed && isSafeHttpUrl(removed.url) ? { url: removed.url } : {}),
+    };
+    await storageSet({ [clearedKey(normalizedUrl)]: record });
+  }
   await storageRemove(getStorageKey(normalizedUrl));
   await updateIndex((index) => {
     delete index[normalizedUrl];
@@ -460,6 +508,15 @@ export async function getAllSavedPagesSummary(): Promise<PageMetadataSummary[]> 
     }).catch(() => {});
   }
 
+  const expired = expiredClearedKeys(all);
+  if (expired.length > 0) {
+    enqueueWrite(async () => {
+      // Re-read: a removal since then may have written a fresh record under the same key.
+      const stillExpired = expiredClearedKeys(await storageGet(expired));
+      if (stillExpired.length > 0) await storageRemove(stillExpired);
+    }).catch(() => {});
+  }
+
   const list = Object.values(index);
   list.sort((a, b) => b.updatedAt - a.updatedAt);
   return list;
@@ -473,6 +530,46 @@ function mergePages(pages: PageAnchorData[], normalizedUrl: string): PageAnchorD
   }
   const newest = ordered[ordered.length - 1];
   return { ...newest, normalizedUrl, elements: [...byId.values()], revision: newRevision(), parentRevision: null };
+}
+
+function expiredClearedKeys(all: StoredItems): string[] {
+  const now = Date.now();
+  return Object.keys(all).filter((key) => key.startsWith(CLEARED_KEY_PREFIX) && !liveCleared(all[key], now));
+}
+
+/** Moves each live record of deletions to its page's key under `mode`, merging records that now share a key, and drops expired ones. */
+function rekeyCleared(all: StoredItems, mode: UrlMatchMode): { writes: StoredItems; removals: string[] } {
+  const now = Date.now();
+  const groups = new Map<string, { records: ClearedRecord[]; keys: string[] }>();
+  const removals: string[] = [];
+  for (const [key, value] of Object.entries(all)) {
+    if (!key.startsWith(CLEARED_KEY_PREFIX)) continue;
+    const record = liveCleared(value, now);
+    if (!record) {
+      removals.push(key);
+      continue;
+    }
+    const target = clearedKey(normalizeUrl(record.url ?? key.slice(CLEARED_KEY_PREFIX.length), mode));
+    const group = groups.get(target) ?? { records: [], keys: [] };
+    group.records.push(record);
+    group.keys.push(key);
+    groups.set(target, group);
+  }
+
+  const writes: StoredItems = {};
+  for (const [target, { records, keys }] of groups) {
+    if (keys.length === 1 && keys[0] === target) continue;
+    const ordered = [...records].sort((a, b) => a.clearedAt - b.clearedAt);
+    const newest = ordered[ordered.length - 1];
+    writes[target] = {
+      deletedIds: [...new Set(ordered.flatMap((r) => r.deletedIds))].slice(-MAX_DELETED_IDS),
+      clearedAt: newest.clearedAt,
+      ...(newest.url ? { url: newest.url } : {}),
+    } satisfies ClearedRecord;
+    for (const key of keys) if (key !== target) removals.push(key);
+  }
+  // A key can be both where one record lands and where another leaves from; the landing wins.
+  return { writes, removals: removals.filter((key) => !(key in writes)) };
 }
 
 /** Re-keys every saved page under `mode`, merging pages that now share a key. Caller must already hold the write chain. */
@@ -500,8 +597,15 @@ async function rekeyPages(mode: UrlMatchMode): Promise<void> {
       if (k !== targetKey) removals.add(k);
     });
   }
+  // A key can be both where one page lands and where another leaves from; the landing wins.
+  for (const key of Object.keys(writes)) removals.delete(key);
 
-  if (Object.keys(writes).length === 0) return;
+  const cleared = rekeyCleared(all, mode);
+  if (Object.keys(writes).length === 0) {
+    if (Object.keys(cleared.writes).length > 0) await storageSet(cleared.writes);
+    if (cleared.removals.length > 0) await storageRemove(cleared.removals);
+    return;
+  }
 
   const nextAll: StoredItems = { ...all, ...writes };
   removals.forEach((k) => delete nextAll[k]);
@@ -511,8 +615,9 @@ async function rekeyPages(mode: UrlMatchMode): Promise<void> {
     index[target.slice(DATA_KEY_PREFIX.length)] = summarize(writes[target] as PageAnchorData);
   }
 
-  await storageSet({ ...writes, [INDEX_KEY]: index });
-  if (removals.size > 0) await storageRemove([...removals]);
+  await storageSet({ ...writes, ...cleared.writes, [INDEX_KEY]: index });
+  const allRemovals = [...removals, ...cleared.removals];
+  if (allRemovals.length > 0) await storageRemove(allRemovals);
 }
 
 /** Re-keys saved pages under the stored match mode, e.g. after the keying rules changed in an update. */
@@ -527,12 +632,12 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** Serializes only the extension's own namespaced keys, so backups round-trip. */
+/** Serializes only the extension's own namespaced keys, so backups round-trip. Records of removed pages only matter to tabs open on this device, so they stay out. */
 export async function exportAllDataAsJson(): Promise<string> {
   const allData = await storageGet(null);
   const owned: StoredItems = {};
   for (const [key, value] of Object.entries(allData)) {
-    if (key.startsWith(STORAGE_NAMESPACE)) owned[key] = value;
+    if (key.startsWith(STORAGE_NAMESPACE) && !key.startsWith(CLEARED_KEY_PREFIX)) owned[key] = value;
   }
   return JSON.stringify(owned);
 }

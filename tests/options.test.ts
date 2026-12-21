@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import { initOptions } from '../entrypoints/options/options';
+import { settingsFromStored } from '../src/core/storage';
 
 type Store = Record<string, unknown>;
 
@@ -297,12 +298,12 @@ describe('Options Page: Configuration, Shortcuts Recorder, Persistence, & Backup
     (document.getElementById('btn-reset-shortcuts') as HTMLButtonElement).click();
     await flush();
     expect(globalThis.confirm).not.toHaveBeenCalled();
-    expect((savedSettings(mockLocalStore).shortcuts as Record<string, string>)['tool-pen']).toBe('p');
+    expect(settingsFromStored(savedSettings(mockLocalStore)).shortcuts['tool-pen']).toBe('p');
     expect(badgeFor('tool-pen').textContent).toBe('P');
 
     (document.querySelector('.pa-toast-btn') as HTMLButtonElement).click();
     await flush();
-    expect((savedSettings(mockLocalStore).shortcuts as Record<string, string>)['tool-pen']).toBe('k');
+    expect(settingsFromStored(savedSettings(mockLocalStore)).shortcuts['tool-pen']).toBe('k');
     expect(badgeFor('tool-pen').textContent).toBe('K');
   });
 
