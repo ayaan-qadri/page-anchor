@@ -146,10 +146,56 @@ function rect(left: number, top: number, width: number, height: number): DOMRect
   return { left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON: () => ({}) } as DOMRect;
 }
 
+describe('edited text properties (73b6c00)', () => {
+  const phrase = (min: number, max: number) => fc.uniqueArray(word, { minLength: min, maxLength: max }).map((w) => w.join(' '));
+
+  it('an element whose text was extended in place beats an untouched copy of its old text elsewhere', async () => {
+    await fc.assert(
+      fc.property(
+        fc.record({
+          heading: fc.uniqueArray(word, { minLength: 2, maxLength: 5 }),
+          extra: fc.constantFrom('overview', 'summary', 'basics', 'guide'),
+          before: phrase(3, 6),
+          after: phrase(3, 6),
+          decoyFirst: fc.boolean(),
+          shiftPath: fc.boolean(),
+        }),
+        ({ heading, extra, before, after, decoyFirst, shiftPath }) => {
+          const text = heading.join(' ');
+          const article = document.createElement('article');
+          const target = document.createElement('h2');
+          target.textContent = text;
+          const lead = document.createElement('p');
+          lead.textContent = before;
+          const tail = document.createElement('p');
+          tail.textContent = after;
+          article.append(lead, target, tail);
+          // A table of contents repeating the heading, with unrelated neighbours.
+          const toc = document.createElement('nav');
+          const decoy = document.createElement('h2');
+          decoy.textContent = text;
+          const tocNote = document.createElement('p');
+          tocNote.textContent = 'contents';
+          toc.append(tocNote, decoy);
+          document.body.replaceChildren(...(decoyFirst ? [toc, article] : [article, toc]));
+
+          const anchor = createDOMAnchor(target);
+          target.textContent = `${text} ${extra}`;
+          if (shiftPath) document.body.prepend(document.createElement('header'));
+
+          expect(resolveAnchor(anchor, { search: true }).element).toBe(target);
+        }
+      ),
+      { numRuns: 150 }
+    );
+  });
+});
+
 describe('cache identity properties (eaf063e)', () => {
   it('after any reorder of a list, every anchor, old or new, finds its own item', async () => {
     await fc.assert(
-      fc.asyncProperty(fc.uniqueArray(fc.array(word, { minLength: 3, maxLength: 6 }).map((w) => w.join(' ')), { minLength: 2, maxLength: 6 }), fc.nat(), async (texts, seed) => {
+      // An item holding another item's whole text plus more words, sitting where that item was, looks exactly like that item edited in place, so such lists are left out.
+      fc.asyncProperty(fc.uniqueArray(fc.array(word, { minLength: 3, maxLength: 6 }).map((w) => w.join(' ')), { minLength: 2, maxLength: 6 }).filter((texts) => !texts.some((a, i) => texts.some((b, j) => i !== j && ` ${b} `.includes(` ${a} `)))), fc.nat(), async (texts, seed) => {
         const list = document.createElement('ul');
         document.body.replaceChildren(list);
         const items = texts.map((t) => {

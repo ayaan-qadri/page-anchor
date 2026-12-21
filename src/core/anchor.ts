@@ -859,6 +859,8 @@ interface Scored {
   exact: boolean;
   /** Same text, whatever the neighbours. */
   sameText: boolean;
+  /** Still holds the whole anchored text, with words added around it: the element edited in place. */
+  keepsText: boolean;
 }
 
 /** Ranks a candidate by text, neighbouring text, attributes, selector hits and size. Returns null for elements too different to be the anchored one. */
@@ -896,7 +898,27 @@ function scoreCandidate(anchor: DOMAnchor, el: Element, hits: { primary: Element
   const scroll = scrollOffset();
   const distance = Math.hypot(rect.left + scroll.x - initial.left, rect.top + scroll.y - initial.top);
   score += 0.5 / (1 + distance / 400);
-  return { element: el, score, sameText: hasQuote && (text === anchor.textQuote!.exact || (anchor.textQuote!.exact.length >= 80 && text.startsWith(anchor.textQuote!.exact))), exact: textSim === 1 && (knownContext === null || knownContext >= 0.95) && (total === 0 || matched === total) };
+  const exactText = anchor.textQuote?.exact ?? '';
+  const sameText = hasQuote && (text === exactText || (exactText.length >= 80 && text.startsWith(exactText)));
+  return {
+    element: el,
+    score,
+    sameText,
+    keepsText: hasQuote && !sameText && containsWords(text, exactText),
+    exact: textSim === 1 && (knownContext === null || knownContext >= 0.95) && (total === 0 || matched === total),
+  };
+}
+
+function isWordChar(char: string | undefined): boolean {
+  return char !== undefined && /[\p{L}\p{N}]/u.test(char);
+}
+
+/** True when `phrase` appears in `text` as whole words, not inside a longer word. */
+function containsWords(text: string, phrase: string): boolean {
+  for (let pos = text.indexOf(phrase); pos !== -1; pos = text.indexOf(phrase, pos + 1)) {
+    if (!isWordChar(text[pos - 1]) && !isWordChar(text[pos + phrase.length])) return true;
+  }
+  return false;
 }
 
 /** Finds the anchored element: the remembered element, then a verified selector hit, then (when allowed) a scored search of the page. */
@@ -942,9 +964,9 @@ function locateElement(anchor: DOMAnchor, options: ResolveOptions): Element | nu
     return null;
   }
 
-  // An element that still has the anchored text outranks any edited look-alike, however familiar the look-alike's new neighbours are.
+  // An element that still has the anchored text outranks any look-alike with other text, however familiar the look-alike's new neighbours are. One that kept the text and gained words is the same element edited, so it still competes.
   const scoredAll = [...candidates].map((el) => scoreCandidate(anchor, el, { primary, fallbacks })).filter((s): s is Scored => s !== null);
-  const pool = scoredAll.some((s) => s.sameText) ? scoredAll.filter((s) => s.sameText) : scoredAll;
+  const pool = scoredAll.some((s) => s.sameText) ? scoredAll.filter((s) => s.sameText || s.keepsText) : scoredAll;
   let best: Scored | null = null;
   let runnerUp = -Infinity;
   for (const scored of pool) {
