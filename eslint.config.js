@@ -55,6 +55,20 @@ export default [
     },
   },
   {
+    // Static pages served from GitHub Pages.
+    files: ['docs/**/*.js'],
+    languageOptions: {
+      sourceType: 'script',
+      globals: {
+        document: 'readonly',
+        location: 'readonly',
+        URLSearchParams: 'readonly',
+        fetch: 'readonly',
+        FileReader: 'readonly',
+      },
+    },
+  },
+  {
     // Browser-automation harnesses: their `page.evaluate` callbacks run in the
     // page, so they reference browser globals and the extension APIs.
     files: ['scripts/**/*.mjs'],

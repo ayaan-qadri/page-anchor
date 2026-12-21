@@ -63,7 +63,8 @@ describe('Background Service Worker: Message Routing, Tab Management, & Script I
         },
       },
       runtime: {
-        getManifest: vi.fn(() => ({ action: { default_title: 'Page Anchor: toggle drawing toolbar' } })),
+        getManifest: vi.fn(() => ({ version: '1.2.3', action: { default_title: 'Page Anchor: toggle drawing toolbar' } })),
+        setUninstallURL: vi.fn().mockResolvedValue(undefined),
         openOptionsPage: vi.fn(),
         onMessage: {
           addListener: vi.fn((fn) => {
@@ -197,6 +198,24 @@ describe('Background Service Worker: Message Routing, Tab Management, & Script I
     expect(mockChrome.action.onClicked.addListener).toHaveBeenCalledTimes(1);
     expect(mockChrome.commands.onCommand.addListener).toHaveBeenCalledTimes(1);
     expect(mockChrome.runtime.onInstalled.addListener).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens the feedback page with the version after an uninstall', () => {
+    backgroundDefinition.main();
+
+    expect(mockChrome.runtime.setUninstallURL).toHaveBeenCalledTimes(1);
+    const url = new URL(mockChrome.runtime.setUninstallURL.mock.calls[0][0]);
+    expect(url.origin + url.pathname).toBe('https://ayaan-qadri.github.io/page-anchor/uninstall.html');
+    expect(url.searchParams.get('v')).toBe('1.2.3');
+  });
+
+  it('still boots when the browser cannot set an uninstall page', () => {
+    mockChrome.runtime.setUninstallURL = vi.fn(() => {
+      throw new Error('unsupported');
+    });
+
+    expect(() => backgroundDefinition.main()).not.toThrow();
+    expect(mockChrome.action.onClicked.addListener).toHaveBeenCalledTimes(1);
   });
 
   it('toggles drawing mode directly when extension action icon is clicked', async () => {

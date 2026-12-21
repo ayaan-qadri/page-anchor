@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; media-src blob:; connect-src https://script.google.com https://script.googleusercontent.com; form-action 'none'; base-uri 'none'" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="robots" content="noindex" />
+    <title>Page Anchor - Sorry to see you go</title>
+    <link rel="icon" href="icon-128.png" />
+    <link rel="stylesheet" href="uninstall.css" />
+    <script src="uninstall.js" defer></script>
+  </head>
+  <body>
+    <main class="card">
+      <header>
+        <img src="icon-128.png" alt="" width="48" height="48" />
+        <h1>Page Anchor was removed</h1>
+        <p id="prompt">What made you uninstall it? One click helps a lot.</p>
+      </header>
+
+      <section id="step-reason">
+        <div class="chips" role="group" aria-labelledby="prompt" id="reasons"></div>
+        <p class="status" id="reason-status" role="status" aria-live="polite"></p>
+      </section>
+
+      <form id="step-details" hidden novalidate>
+        <div class="picked">
+          <span class="picked-label">Reason:</span>
+          <span id="picked-reason" class="picked-value"></span>
+          <button type="button" id="change" class="link-btn">Change</button>
+        </div>
+
+        <label for="details" id="details-label" class="field-label"></label>
+        <textarea id="details" name="details" rows="4" maxlength="1000"></textarea>
+        <p id="details-hint" class="hint"></p>
+
+        <div id="attach" hidden>
+          <span class="field-label">Screenshots or a short video <span class="optional">(optional)</span></span>
+          <label id="drop" class="drop">
+            <input type="file" id="files" accept="image/png,image/jpeg,image/gif,image/webp,video/mp4,video/webm,video/quicktime" multiple />
+            <span>Drop files here or <u>browse</u></span>
+            <span class="hint">Up to 3 files, 25 MB total</span>
+          </label>
+          <ul id="file-list" class="file-list"></ul>
+        </div>
+
+        <input type="text" name="website" class="honeypot" tabindex="-1" autocomplete="off" aria-hidden="true" />
+
+        <button type="submit" id="send" class="primary">Send feedback</button>
+        <p class="status" id="status" role="status" aria-live="polite"></p>
+      </form>
+
+      <section id="thanks" hidden tabindex="-1">
+        <h2>Thank you</h2>
+        <p>Your feedback was sent. You can reinstall Page Anchor anytime from your browser's add-on store.</p>
+      </section>
+    </main>
+  </body>
+</html>

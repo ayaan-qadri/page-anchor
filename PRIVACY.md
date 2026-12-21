@@ -1,6 +1,6 @@
 # Privacy Policy for Page Anchor
 
-**Last Updated:** October 20, 2026
+**Last Updated:** December 21, 2026
 
 Page Anchor ("the Extension", "we", "us", or "our") is committed to protecting your privacy. This Privacy Policy outlines how Page Anchor handles data when you use our browser extension and associated services.
 
@@ -53,13 +53,19 @@ When you use Page Anchor to draw on external websites, the interaction occurs en
 
 ---
 
-## 6. Changes to This Policy
+## 6. Uninstall Feedback
+
+When you uninstall Page Anchor, your browser opens a short, optional feedback page. The page address includes only the extension version and browser name. Nothing is sent unless you pick a reason; anything you type and any screenshots or videos you attach are sent only to the developer's private Google account (Google Sheets and Google Drive) and are not shared with anyone else. No name, email address, or browsing data is collected.
+
+---
+
+## 7. Changes to This Policy
 
 We may update this Privacy Policy periodically to reflect changes in our extension features or applicable browser store requirements. Any changes will be posted to this repository with an updated revision date.
 
 ---
 
-## 7. Contact & Support
+## 8. Contact & Support
 
 If you have questions, feedback, or security inquiries regarding this Privacy Policy, please reach out via:
 

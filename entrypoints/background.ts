@@ -21,6 +21,7 @@ import {
 import { CAPTURE_VIEWPORT_MESSAGE, type CaptureViewportRequest, type CaptureViewportResponse } from '../src/export/messages';
 
 const CAPTURE_RETRY_MS = 550;
+const UNINSTALL_FEEDBACK_URL = 'https://ayaan-qadri.github.io/page-anchor/uninstall.html';
 const NO_ACCESS_TITLE = 'Page Anchor needs access to websites';
 const NO_ACCESS_BADGE_COLOR = '#d97706';
 
@@ -93,6 +94,18 @@ export default defineBackground(() => {
     } catch {}
   }
 
+  function setUninstallFeedback(): void {
+    const url = new URL(UNINSTALL_FEEDBACK_URL);
+    const version = ext.runtime.getManifest?.()?.version;
+    if (version) url.searchParams.set('v', version);
+    if (import.meta.env.BROWSER) url.searchParams.set('browser', import.meta.env.BROWSER);
+    try {
+      const set = ext.runtime.setUninstallURL?.(url.href);
+      if (set && typeof set.catch === 'function') set.catch(() => {});
+    } catch {}
+  }
+
+  setUninstallFeedback();
   void showSiteAccess();
   ext.permissions?.onAdded?.addListener(() => {
     void showSiteAccess();
