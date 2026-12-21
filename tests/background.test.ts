@@ -200,6 +200,27 @@ describe('Background Service Worker: Message Routing, Tab Management, & Script I
     expect(mockChrome.runtime.onInstalled.addListener).toHaveBeenCalledTimes(1);
   });
 
+  it('drops records of deleted pages older than 30 days when the browser starts, and keeps recent ones', async () => {
+    const day = 24 * 60 * 60 * 1000;
+    const record = (days: number) => ({ deletedIds: ['a'], clearedAt: Date.now() - days * day });
+    const stored: Record<string, unknown> = {
+      'page_anchor_cleared:https://example.com/old': record(31),
+      'page_anchor_cleared:https://example.com/recent': record(29),
+      'page_anchor_data:https://example.com/kept': { url: 'https://example.com/kept', elements: [] },
+    };
+    mockChrome.storage.local = {
+      get: vi.fn(async (key: string | string[] | null) => (key === null ? { ...stored } : Object.fromEntries([key].flat().filter((k) => k in stored).map((k) => [k, stored[k]])))),
+      set: vi.fn(async (items: Record<string, unknown>) => void Object.assign(stored, items)),
+      remove: vi.fn(async (keys: string | string[]) => [keys].flat().forEach((k) => delete stored[k])),
+    };
+    let start: (() => void) | undefined;
+    mockChrome.runtime.onStartup = { addListener: vi.fn((fn: () => void) => (start = fn)) };
+    backgroundDefinition.main();
+
+    start?.();
+    await vi.waitFor(() => expect(Object.keys(stored)).toEqual(['page_anchor_cleared:https://example.com/recent', 'page_anchor_data:https://example.com/kept']));
+  });
+
   it('opens the feedback page with the version after an uninstall', () => {
     backgroundDefinition.main();
 

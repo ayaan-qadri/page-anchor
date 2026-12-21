@@ -508,14 +508,7 @@ export async function getAllSavedPagesSummary(): Promise<PageMetadataSummary[]> 
     }).catch(() => {});
   }
 
-  const expired = expiredClearedKeys(all);
-  if (expired.length > 0) {
-    enqueueWrite(async () => {
-      // Re-read: a removal since then may have written a fresh record under the same key.
-      const stillExpired = expiredClearedKeys(await storageGet(expired));
-      if (stillExpired.length > 0) await storageRemove(stillExpired);
-    }).catch(() => {});
-  }
+  sweepExpired(all).catch(() => {});
 
   const list = Object.values(index);
   list.sort((a, b) => b.updatedAt - a.updatedAt);
@@ -535,6 +528,21 @@ function mergePages(pages: PageAnchorData[], normalizedUrl: string): PageAnchorD
 function expiredClearedKeys(all: StoredItems): string[] {
   const now = Date.now();
   return Object.keys(all).filter((key) => key.startsWith(CLEARED_KEY_PREFIX) && !liveCleared(all[key], now));
+}
+
+async function sweepExpired(all: StoredItems): Promise<void> {
+  const expired = expiredClearedKeys(all);
+  if (expired.length === 0) return;
+  await enqueueWrite(async () => {
+    // Re-read: a removal since then may have written a fresh record under the same key.
+    const stillExpired = expiredClearedKeys(await storageGet(expired));
+    if (stillExpired.length > 0) await storageRemove(stillExpired);
+  });
+}
+
+/** Records hold the address of a page the user deleted, so they must not wait for the settings page to be opened. */
+export async function sweepClearedRecords(): Promise<void> {
+  await sweepExpired(await storageGet(null));
 }
 
 /** Moves each live record of deletions to its page's key under `mode`, merging records that now share a key, and drops expired ones. */

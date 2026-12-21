@@ -16,6 +16,7 @@ import {
   rekeySavedPages,
   savePageSnapshot,
   setStorageChangeRelay,
+  sweepClearedRecords,
   type StorageChangedMessage,
 } from '../src/core/storage';
 import { CAPTURE_VIEWPORT_MESSAGE, type CaptureViewportRequest, type CaptureViewportResponse } from '../src/export/messages';
@@ -211,6 +212,8 @@ export default defineBackground(() => {
       if (sent && typeof sent.catch === 'function') sent.catch(() => {});
     } catch {}
   });
+
+  ext.runtime?.onStartup?.addListener(() => void sweepClearedRecords().catch(() => {}));
 
   let installChecked = () => {};
   // Lets the e2e suite change the access it reports only after this check has read it.

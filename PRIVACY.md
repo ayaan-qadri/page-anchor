@@ -23,6 +23,7 @@ All data you create and manage within Page Anchor is stored **exclusively on you
 - **Stored Data**: Your strokes, shapes, text notes, the URL and page title each drawing belongs to, and your extension preferences (tool colours, widths, and keyboard shortcuts).
 - **Storage Mechanism**: Data is persisted using the browser's built-in, sandboxed `chrome.storage.local` / `browser.storage.local` API.
 - **Data Retention & Control**: Your data stays on your machine until you delete an individual page from the Extension's Settings panel, clear the extension data, or uninstall the extension. You have full control to export and import your annotations as JSON backups at any time.
+- **After You Delete a Page**: The page's drawings are removed right away. Its address and the internal IDs of the removed drawings are kept on your device for 30 days, so another open tab cannot bring the drawings back. They are then removed the next time your browser starts or you open the Extension's settings. This record is never uploaded and is not included in backups.
 
 ---
 
